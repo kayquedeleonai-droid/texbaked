@@ -13,13 +13,44 @@ silentManager.setURLModifier(() => 'data:image/gif;base64,R0lGODlhAQABAAAAACw=')
 // lê o arquivo e devolve o objeto do three (sem processar)
 export async function loadRoot(file) {
   const ext = file.name.split('.').pop().toLowerCase();
-  if (ext === 'obj') return new OBJLoader().parse(await file.text());
-  if (ext === 'fbx') return new FBXLoader(silentManager).parse(await file.arrayBuffer(), '');
+  if (ext === 'obj') return normalizeUV(new OBJLoader().parse(await file.text()), false);
+  if (ext === 'fbx') return normalizeUV(new FBXLoader(silentManager).parse(await file.arrayBuffer(), ''), false);
   if (ext === 'glb' || ext === 'gltf') {
     const data = ext === 'glb' ? await file.arrayBuffer() : await file.text();
-    return new Promise((res, rej) => new GLTFLoader(silentManager).parse(data, '', g => res(g.scene), rej));
+    return new Promise((res, rej) => new GLTFLoader(silentManager).parse(data, '', g => { normalizeUV(g.scene, true); res(g.scene); }, rej));
   }
   throw new Error(`Formato .${ext} não suportado. Use OBJ ou FBX (GLB também funciona).`);
+}
+
+// glTF guarda o V de cima para baixo (o Painter, o OBJ e o FBX, de baixo para cima): converte.
+// Ilhas inteiras fora do quadrado 0–1 (UDIM/tile 1001+, comum em glTF) voltam para dentro deslocando
+// um número inteiro: a textura repete, então nada muda na aparência, mas o bake passa a enxergar.
+export function normalizeUV(root, flipV) {
+  root.userData.uvFixed = { flipped: !!flipV, wrapped: 0 };
+  root.traverse(obj => {
+    const U = obj.isMesh && obj.geometry?.attributes.uv; if (!U || obj.geometry.userData.uvNorm) return;
+    obj.geometry.userData.uvNorm = true;
+    const uv = new Float32Array(U.count * 2);
+    for (let i = 0; i < U.count; i++) { uv[i * 2] = U.getX(i); uv[i * 2 + 1] = flipV ? 1 - U.getY(i) : U.getY(i); }
+    // ilhas: triângulos ligados por vértice com o mesmo UV
+    const idx = obj.geometry.index ? obj.geometry.index.array : null, nt = Math.floor((idx ? idx.length : U.count) / 3);
+    const vi = (t, k) => idx ? idx[t * 3 + k] : t * 3 + k;
+    const key = new Map(), parent = new Int32Array(U.count).map((_, i) => i);
+    const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+    for (let i = 0; i < U.count; i++) { const k = Math.round(uv[i * 2] * 1e5) + ',' + Math.round(uv[i * 2 + 1] * 1e5); const j = key.get(k); if (j === undefined) key.set(k, i); else parent[find(i)] = find(j); }
+    for (let t = 0; t < nt; t++) { const a = find(vi(t, 0)); parent[find(vi(t, 1))] = a; parent[find(vi(t, 2))] = find(a); }
+    const box = new Map();
+    for (let i = 0; i < U.count; i++) { const r = find(i); let b = box.get(r); if (!b) box.set(r, b = [Infinity, Infinity, -Infinity, -Infinity]); b[0] = Math.min(b[0], uv[i * 2]); b[1] = Math.min(b[1], uv[i * 2 + 1]); b[2] = Math.max(b[2], uv[i * 2]); b[3] = Math.max(b[3], uv[i * 2 + 1]); }
+    const shift = new Map(); let moved = 0;
+    for (const [r, b] of box) {
+      const su = Math.floor(b[0] + 1e-4), sv = Math.floor(b[1] + 1e-4);
+      if ((su || sv) && b[2] - su <= 1.0001 && b[3] - sv <= 1.0001) { shift.set(r, [su, sv]); moved++; }
+    }
+    if (moved) for (let i = 0; i < U.count; i++) { const s = shift.get(find(i)); if (s) { uv[i * 2] -= s[0]; uv[i * 2 + 1] -= s[1]; } }
+    root.userData.uvFixed.wrapped += moved;
+    obj.geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  });
+  return root;
 }
 
 export async function loadModelFile(file, { upAxis = 'y', allowNoUV = false } = {}) {
@@ -32,7 +63,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
 
   const buckets = new Map(); // nome do material -> {pos:[], nrm:[], uv:[]}
   const warnings = new Set();
-  let meshCount = 0;
+  let meshCount = 0, missingUV = 0;
   const v = new THREE.Vector3(), n = new THREE.Vector3();
   const nm = new THREE.Matrix3();
 
@@ -45,6 +76,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
     if (!g.attributes.normal) g.computeVertexNormals();
     const P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv;
     if (!U && !allowNoUV) { warnings.add(`"${obj.name || 'malha'}" não tem UV e foi ignorada.`); return; }
+    if (!U) missingUV++;
     nm.getNormalMatrix(obj.matrixWorld);
     const flip = obj.matrixWorld.determinant() < 0;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -88,6 +120,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
     sets.push({ name: mname, geometry: geo, tris: pos.length / 9 });
   }
   if (outside) warnings.add('Há UVs fora do quadrado 0–1: essas partes ficam fora da textura.');
+  if (root.userData.uvFixed?.wrapped) warnings.add(`${root.userData.uvFixed.wrapped} ilha(s) estavam em outro quadrado (UDIM/repetição) e foram trazidas para o 0–1 sem mudar a aparência.`);
 
   // geometria única com tudo, usada para projetar sombras
   const all = new Float32Array(sets.reduce((a, s) => a + s.geometry.attributes.position.array.length, 0));
@@ -101,7 +134,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
   return {
     name, sets, occluder, tris, meshCount,
     bounds: { box, center, radius: Math.max(sphere.radius, 1e-4) },
-    warnings: [...warnings],
+    warnings: [...warnings], missingUV,
   };
 }
 
@@ -174,12 +207,12 @@ export const CHANNELS = [
 
 const PATTERNS = [
   ['orm', /(occlusionroughnessmetal(lic|ness)?|_orm|_arm)$/],
-  ['base', /(base_?colou?r|basecolou?r|albedo|diffuse|diff|_col|_color|_colou?r)$/],
+  ['base', /(base_?colou?r|basecolou?r|albedo|diffuse|diff|_col|_color|_colou?r|_alb|_bc|_a|_d)$/],
   ['normal', /(normal(_?open_?gl|_?direct_?x|_?gl|_?dx)?|_nrm|_nor|_norm|_n)$/],
-  ['rough', /(roughness|rough|_rgh)$/],
-  ['metal', /(metal(lic|ness)?|_mtl)$/],
+  ['rough', /(roughness|rough|_rgh|_r)$/],
+  ['metal', /(metal(lic|ness)?|_mtl|_met|_m)$/],
   ['ao', /(mixed_?ao|ambient_?occlusion|occlusion|_ao)$/],
-  ['emissive', /(emissive|emission|_emit|_em)$/],
+  ['emissive', /(emissive|emission|_emit|_em|_e)$/],
   ['height', /(height|displacement|_disp)$/],
   ['opacity', /(opacity|alpha)$/],
 ];
@@ -187,6 +220,7 @@ const PATTERNS = [
 export function classifyTexture(fileName) {
   const base = fileName.replace(/\.[^.]+$/, '');
   const low = base.toLowerCase();
+  if (/_(rm|mr)$/.test(low)) return { channel: null, prefix: base }; // rugosidade+metal juntos: peça os separados
   for (const [channel, re] of PATTERNS) {
     const m = low.match(re);
     if (m) {
@@ -213,4 +247,53 @@ export function matchGroupToSet(groupNames, setName) {
     if (score > bestScore) { bestScore = score; best = g; }
   }
   return best;
+}
+
+// GLB já traz as texturas PBR dentro: tira de lá com nomes que o TexBaked reconhece.
+// metallicRoughness do glTF: G = rugosidade, B = metal (R costuma ser lixo ou AO): separa em mapas próprios.
+export async function extractGLBTextures(file) {
+  if (!/\.glb$/i.test(file.name)) return [];
+  const buf = await file.arrayBuffer(), dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x46546C67) return [];
+  let off = 12, json = null, bin = null;
+  while (off < buf.byteLength) {
+    const len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
+    if (type === 0x4E4F534A) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off + 8, len)));
+    else if (type === 0x004E4942) bin = new Uint8Array(buf, off + 8, len);
+    off += 8 + len;
+  }
+  if (!json?.images?.length || !json.materials?.length) return [];
+  const imgCache = new Map();
+  const blobOf = ti => {
+    const tex = json.textures?.[ti]; const ii = tex?.source ?? tex?.extensions?.EXT_texture_webp?.source; if (ii == null) return null;
+    if (imgCache.has(ii)) return imgCache.get(ii);
+    const im = json.images[ii]; let blob = null;
+    if (im.bufferView != null && bin) { const bv = json.bufferViews[im.bufferView]; blob = new Blob([bin.slice(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength)], { type: im.mimeType || 'image/png' }); }
+    else if (im.uri?.startsWith('data:')) { const [h, d] = im.uri.split(','); const b = atob(d); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); blob = new Blob([u], { type: h.slice(5).split(';')[0] }); }
+    imgCache.set(ii, blob); return blob;
+  };
+  const channelPNG = async (blob, ch, name) => {
+    const bmp = await createImageBitmap(blob);
+    const cv = new OffscreenCanvas(bmp.width, bmp.height), cx = cv.getContext('2d');
+    cx.drawImage(bmp, 0, 0); const id = cx.getImageData(0, 0, bmp.width, bmp.height), d = id.data;
+    for (let i = 0; i < d.length; i += 4) { const v = d[i + ch]; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+    cx.putImageData(id, 0, 0);
+    return new File([await cv.convertToBlob({ type: 'image/jpeg', quality: 0.95 })], name.replace(/\.png$/, '.jpg'), { type: 'image/jpeg' });
+  };
+  const ext = b => b.type.includes('jpeg') ? 'jpg' : b.type.includes('webp') ? 'webp' : 'png';
+  const out = [];
+  for (const m of json.materials) {
+    const name = (m.name || 'Material').trim() || 'Material', pbr = m.pbrMetallicRoughness || {};
+    const add = (ti, suf) => { const b = ti != null && blobOf(ti); if (b) out.push(new File([b], `${name}_${suf}.${ext(b)}`, { type: b.type })); return b; };
+    add(pbr.baseColorTexture?.index, 'BaseColor');
+    add(m.normalTexture?.index, 'Normal');
+    add(m.emissiveTexture?.index, 'Emissive');
+    const mr = pbr.metallicRoughnessTexture?.index != null && blobOf(pbr.metallicRoughnessTexture.index);
+    try {
+      if (mr) { out.push(await channelPNG(mr, 1, `${name}_Roughness.png`)); out.push(await channelPNG(mr, 2, `${name}_Metallic.png`)); }
+      const oc = m.occlusionTexture?.index != null && blobOf(m.occlusionTexture.index);
+      if (oc) out.push(await channelPNG(oc, 0, `${name}_AmbientOcclusion.png`));
+    } catch (e) { console.warn('GLB: canal não separado', e); }
+  }
+  return out;
 }

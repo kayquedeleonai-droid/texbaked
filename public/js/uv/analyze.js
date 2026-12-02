@@ -73,7 +73,7 @@ export function faceVisibility(mesh, { placement = 'floor', front = null } = {})
   for (const p of mesh.pos) { mnx = Math.min(mnx, p[0]); mxx = Math.max(mxx, p[0]); mny = Math.min(mny, p[1]); mxy = Math.max(mxy, p[1]); mnz = Math.min(mnz, p[2]); mxz = Math.max(mxz, p[2]); }
   const R = Math.hypot(mxx - mnx, mxy - mny, mxz - mnz) / 2 || 1;
   const EL = { floor: [[-5, 0.35], [8, 1], [20, 1], [35, 0.8], [55, 0.4], [80, 0.12]], eye: [[-35, 0.35], [-15, 0.8], [0, 1], [15, 0.8], [35, 0.35], [70, 0.08]], high: [[-80, 0.2], [-55, 0.6], [-30, 1], [-12, 0.8], [5, 0.4], [30, 0.1]] }[placement] || [];
-  const nAz = mesh.faces.length > 6000 ? 12 : 24;
+  const nAz = mesh.faces.length > 30000 ? 8 : mesh.faces.length > 6000 ? 12 : 24;
   const dirs = [];
   for (const [el, w] of EL) for (let a = 0; a < nAz; a++) {
     const az = (a + 0.5) / nAz * Math.PI * 2, e = el * Math.PI / 180;
@@ -230,7 +230,8 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
     if (tot <= 0) continue;
     if (neg / tot > 0.5) flippedIsl.push(i); else if (neg / tot > 0.002) folded.push(i);
   }
-  if (flippedIsl.length) out.push({ id: 'flipped', sev: 'erro', title: 'Ilhas viradas (espelhadas)', desc: 'O normal map fica invertido nelas.', islands: flippedIsl, fix: 'flip' });
+  if (flippedIsl.length && flippedIsl.length === leaders.length) out.push({ id: 'flipped', sev: 'info', title: 'UV inteira espelhada', desc: 'Todas as ilhas estão viradas do mesmo jeito: é o jeito do programa que exportou. No bake não muda nada.', islands: flippedIsl, fix: 'flip' });
+  else if (flippedIsl.length) out.push({ id: 'flipped', sev: 'aviso', title: 'Ilhas viradas (espelhadas)', desc: 'No bake não dá problema (o TexBaked acerta o normal map delas), mas outros programas podem inverter o relevo.', islands: flippedIsl, fix: 'flip' });
   if (folded.length) out.push({ id: 'folded', sev: 'erro', title: 'Ilhas dobradas', desc: 'Parte da ilha passa por cima dela mesma: a textura aparece repetida e torta.', islands: folded, fix: 'unwrap' });
   // faces degeneradas
   const degen = [];
@@ -240,52 +241,74 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
   const tiny = leaders.filter(i => { const b = islandBounds(mesh, i); return Math.max(b.w, b.h) < 2.5 * px; });
   if (tiny.length) out.push({ id: 'tiny', sev: 'aviso', title: 'Ilhas minúsculas', desc: `Menores que 3 pixels a ${texSize}px: viram uma cor só.`, islands: tiny, fix: 'equalize' });
   // densidade muito diferente
-  const dens = leaders.map(i => texelDensity(mesh, i, texSize) / (i.importance || 1)).filter(x => x > 0);
-  if (dens.length > 1) {
+  const off = [];
+  for (const mt of new Set(leaders.map(i => mesh.faces[i.faces[0]].mat ?? 0))) {
+    const L = leaders.filter(i => (mesh.faces[i.faces[0]].mat ?? 0) === mt);
+    const dens = L.map(i => texelDensity(mesh, i, texSize) / (i.importance || 1)).filter(x => x > 0);
+    if (dens.length < 2) continue;
     const sorted = dens.slice().sort((a, b) => a - b), med = sorted[sorted.length >> 1];
-    const off = leaders.filter(i => { const d = texelDensity(mesh, i, texSize) / (i.importance || 1); return d > 0 && (d / med > 1.4 || med / d > 1.4); });
+    for (const i of L) { const d = texelDensity(mesh, i, texSize) / (i.importance || 1); if (d > 0 && (d / med > 1.4 || med / d > 1.4)) off.push(i); }
+  }
+  {
     if (off.length) out.push({ id: 'density', sev: 'aviso', title: 'Densidade desigual', desc: 'Algumas ilhas têm bem mais ou bem menos pixels por metro que as outras.', islands: off, fix: 'equalize' });
   }
-  // sobreposição e margem (rasteriza num grid)
-  const G = Math.min(1024, Math.max(256, texSize)), grid = new Int32Array(G * G).fill(-1);
+  // sobreposição e margem (rasteriza num grid, um por material: cada material é uma textura)
+  const G = Math.min(1024, Math.max(256, texSize));
   const group = new Int32Array(mesh.faces.length);
   mesh.faces.forEach((_, fi) => { const fl = mesh.follow?.get(fi); group[fi] = mesh.faceIsland[fl ? fl.leader : fi]; });
-  const overlapPairs = new Map();
-  mesh.faces.forEach((f, fi) => {
-    const g = group[fi];
-    for (let i = 1; i + 1 < f.t.length; i++) {
-      const a = mesh.uv[f.t[0]], b = mesh.uv[f.t[i]], c = mesh.uv[f.t[i + 1]];
-      const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]) * G)), x1 = Math.min(G - 1, Math.ceil(Math.max(a[0], b[0], c[0]) * G));
-      const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]) * G)), y1 = Math.min(G - 1, Math.ceil(Math.max(a[1], b[1], c[1]) * G));
-      const d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]); if (Math.abs(d) < 1e-14) continue;
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const u = (x + 0.5) / G, v = (y + 0.5) / G;
-        const w1 = ((b[0] - u) * (c[1] - v) - (c[0] - u) * (b[1] - v)) / d, w2 = ((c[0] - u) * (a[1] - v) - (a[0] - u) * (c[1] - v)) / d, w3 = 1 - w1 - w2;
-        if (w1 < 0 || w2 < 0 || w3 < 0) continue;
-        const k = y * G + x, prev = grid[k];
-        if (prev >= 0 && prev !== g) { const key = Math.min(prev, g) + '_' + Math.max(prev, g); overlapPairs.set(key, (overlapPairs.get(key) || 0) + 1); }
-        else grid[k] = g;
+  const mats = [...new Set(mesh.faces.map(f => f.mat ?? 0))];
+  const ov = [], stacked = [], close = new Set();
+  for (const mat of mats) {
+    const grid = new Int32Array(G * G).fill(-1), pix = new Map(), overlapPairs = new Map();
+    mesh.faces.forEach((f, fi) => {
+      if ((f.mat ?? 0) !== mat) return;
+      const g = group[fi];
+      for (let i = 1; i + 1 < f.t.length; i++) {
+        const a = mesh.uv[f.t[0]], b = mesh.uv[f.t[i]], c = mesh.uv[f.t[i + 1]];
+        const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]) * G)), x1 = Math.min(G - 1, Math.ceil(Math.max(a[0], b[0], c[0]) * G));
+        const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]) * G)), y1 = Math.min(G - 1, Math.ceil(Math.max(a[1], b[1], c[1]) * G));
+        const d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]); if (Math.abs(d) < 1e-14) continue;
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const u = (x + 0.5) / G, v = (y + 0.5) / G;
+          const w1 = ((b[0] - u) * (c[1] - v) - (c[0] - u) * (b[1] - v)) / d, w2 = ((c[0] - u) * (a[1] - v) - (a[0] - u) * (c[1] - v)) / d, w3 = 1 - w1 - w2;
+          if (w1 < 0 || w2 < 0 || w3 < 0) continue;
+          const k = y * G + x, prev = grid[k];
+          pix.set(g, (pix.get(g) || 0) + 1);
+          if (prev >= 0 && prev !== g) { const key = Math.min(prev, g) + '_' + Math.max(prev, g); overlapPairs.set(key, (overlapPairs.get(key) || 0) + 1); }
+          else grid[k] = g;
+        }
+      }
+    });
+    // par quase inteiro um em cima do outro, mesmo tamanho = espelho/cópia de propósito (economia de textura)
+    for (const [k, n] of overlapPairs) {
+      if (n < 3) continue;
+      const [ga, gb] = k.split('_').map(Number), pa = pix.get(ga) || 1, pb = pix.get(gb) || 1;
+      if (n / Math.min(pa, pb) > 0.8 && Math.min(pa, pb) / Math.max(pa, pb) > 0.85) stacked.push([ga, gb]); else ov.push([ga, gb]);
+    }
+    const m = Math.max(1, Math.round(marginPx * G / texSize));
+    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+      const g = grid[y * G + x]; if (g < 0 || close.has(g)) continue;
+      for (let dy = -m; dy <= m && !close.has(g); dy++) for (let dx = -m; dx <= m; dx++) {
+        const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= G || yy >= G) continue;
+        const h = grid[yy * G + xx]; if (h >= 0 && h !== g && !stacked.some(([p, q]) => (p === g && q === h) || (p === h && q === g))) { close.add(g); close.add(h); break; }
       }
     }
-  });
-  const ov = [...overlapPairs].filter(([, n]) => n >= 3);
+  }
   if (ov.length) {
-    const ids = new Set(); ov.forEach(([k]) => k.split('_').forEach(x => ids.add(+x)));
+    const ids = new Set(); ov.forEach(p => p.forEach(x => ids.add(x)));
     out.push({ id: 'overlap', sev: 'erro', title: 'Ilhas sobrepostas', desc: `${ov.length} par(es) de ilhas dividindo os mesmos pixels sem ser espelho de propósito.`, islands: [...ids].map(i => isl[i]), fix: 'pack' });
   }
-  // margem pequena
-  const m = Math.max(1, Math.round(marginPx * G / texSize));
-  const close = new Set();
-  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
-    const g = grid[y * G + x]; if (g < 0) continue;
-    for (let dy = -m; dy <= m && !close.has(g); dy++) for (let dx = -m; dx <= m; dx++) {
-      const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= G || yy >= G) continue;
-      const h = grid[yy * G + xx]; if (h >= 0 && h !== g) { close.add(g); close.add(h); break; }
-    }
+  if (stacked.length) {
+    const ids = new Set(); stacked.forEach(p => p.forEach(x => ids.add(x)));
+    out.push({ id: 'stacked', sev: 'info', title: 'Partes empilhadas de propósito', desc: `${stacked.length} par(es) de ilhas iguais uma em cima da outra (espelho ou cópia para economizar textura). Tudo bem, mas no bake as duas recebem a mesma luz.`, islands: [...ids].map(i => isl[i]), fix: 'unstack' });
+    // ilha virada que faz parte de um espelho de propósito não é problema
+    const fl = out.find(p => p.id === 'flipped');
+    if (fl) { fl.islands = fl.islands.filter(i => !ids.has(isl.indexOf(i))); if (!fl.islands.length) out.splice(out.indexOf(fl), 1); }
   }
   if (close.size && !ov.length) out.push({ id: 'margin', sev: 'aviso', title: `Margem menor que ${marginPx}px`, desc: 'Ilhas muito juntas: a cor de uma vaza na outra quando o jogo diminui a textura.', islands: [...close].map(i => isl[i]), fix: 'pack' });
   // uso da textura
   let cov = 0; for (const i of leaders) cov += islandAreas(mesh, i).a2;
+  cov /= mats.length;
   if (cov < 0.5 && !outside.length) out.push({ id: 'usage', sev: 'aviso', title: `Só ${Math.round(cov * 100)}% da textura usada`, desc: 'Sobra espaço: dá para deixar tudo maior e mais nítido.', islands: [], fix: 'pack' });
   // costuras muito à vista (se a visibilidade já foi calculada)
   if (vis) {

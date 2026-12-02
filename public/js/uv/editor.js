@@ -119,8 +119,9 @@ export class UVEditor {
     this.op('Abrir inteligente', () => {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
       clearMirror(this.mesh);
-      const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts() });
-      this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.`);
+      const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts(), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12 });
+      const sym = faceSet ? null : detectSymmetry(this.mesh);
+      this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.${sym && sym.score >= 0.9 ? ` O modelo é ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a nitidez.` : ''}`);
     });
   }
   autoSeams(angle) {
@@ -170,7 +171,7 @@ export class UVEditor {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
       clearMirror(this.mesh);
       const vis = this.vis;
-      const r = smartUnwrap(this.mesh, { angle, cylinders, faceSet, faceVis: vis, chart: (m, a, rest) => visibilityCharts(m, a, rest, vis), packOpts: this.packOpts() });
+      const r = smartUnwrap(this.mesh, { angle, cylinders, faceSet, faceVis: vis, edgeVis: e => edgeVisibility(this.mesh, vis, e), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12, packOpts: this.packOpts() });
       const after = this.seamStats();
       const gain = before && before.visLen > 1e-6 && before.n ? Math.round((1 - after.visLen / before.visLen) * 100) : null;
       this.toast(`Costuras escondidas: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` ${gain >= 0 ? gain + '% menos' : -gain + '% mais'} costura à vista que antes.` : ''} (visibilidade em ${Math.round(ms)} ms)`);
@@ -221,23 +222,34 @@ export class UVEditor {
   }
   fixProblem(p) {
     const m = this.mesh;
-    const label = { pack: 'Organizar', flip: 'Desvirar', unwrap: 'Reabrir', equalize: 'Igualar e organizar', hide: 'Esconder costuras' }[p.fix];
+    const label = { unstack: 'Separar empilhadas', pack: 'Organizar', flip: 'Desvirar', unwrap: 'Reabrir', equalize: 'Igualar e organizar', hide: 'Esconder costuras' }[p.fix];
     if (p.fix === 'hide') return this.hiddenUnwrap(this.lastAngle || 66, this.visOpts || { placement: 'floor' });
     this.op(label, () => {
       if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
-      if (p.fix === 'unwrap') for (const i of p.islands) lscm(m, i);
+      if (p.fix === 'unwrap') this.reopenIslands(p.islands);
       if (p.fix === 'equalize') equalizeDensity(m, this.leaders(), { useImportance: true });
       if (p.fix !== 'flip' || true) pack(m, this.leaders(), this.packOpts());
     });
   }
+  // ilha dobrada ou sem área: reabrir igual dá no mesmo; corta pelo ângulo só dentro dela e abre de novo
+  reopenIslands(islands) {
+    const m = this.mesh, faces = islands.flatMap(i => i.faces);
+    if (!faces.length) return;
+    let n = 0;
+    for (const isl of islands) { lscm(m, isl); let neg = 0; for (const f of isl.faces) if (m.faceAreaUV(f) < 0) neg++; if (neg) { smartSeams(m, Math.min(this.lastAngle || 66, 45), isl.faces); n++; } }
+    if (!n) return;
+    m.rebuildFromCuts();
+    const set = new Set(faces);
+    for (const isl of m.computeIslands()) if (isl.faces.some(f => set.has(f))) lscm(m, isl);
+  }
   fixAll() {
-    const ps = this.checkProblems().filter(p => p.fix !== 'hide');
+    const ps = this.checkProblems().filter(p => p.fix !== 'hide' && p.sev !== 'info');
     if (!ps.length) return this.toast('Nenhum problema para consertar.');
     this.op('Consertar tudo', () => {
       const m = this.mesh;
       for (const p of ps) {
         if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
-        if (p.fix === 'unwrap') for (const i of p.islands) lscm(m, i);
+        if (p.fix === 'unwrap') this.reopenIslands(p.islands);
       }
       equalizeDensity(m, this.leaders(), { useImportance: true });
       pack(m, this.leaders(), this.packOpts());
@@ -340,10 +352,20 @@ export class UVEditor {
     const ts = this.getTexSize();
     let cov = 0, a3t = 0;
     const dens = [];
-    for (const isl of m.islands) { if (isFollowerIsland(m, isl)) continue; const { a3, a2 } = islandAreas(m, isl); cov += a2; a3t += a3; dens.push(texelDensity(m, isl, ts) / (isl.importance || 1)); }
+    const byMat = new Map();
+    for (const isl of m.islands) {
+      if (isFollowerIsland(m, isl)) continue;
+      const { a3, a2 } = islandAreas(m, isl); cov += a2; a3t += a3;
+      const mat = m.faces[isl.faces[0]].mat ?? 0; if (!byMat.has(mat)) byMat.set(mat, []);
+      byMat.get(mat).push(texelDensity(m, isl, ts) / (isl.importance || 1));
+    }
+    // cada material é uma textura: uso = média por textura; variação = pior dentro de uma textura
+    const nMat = Math.max(1, byMat.size);
+    for (const list of byMat.values()) dens.push(Math.max(...list) / Math.max(Math.min(...list), 1e-9));
     const inside = m.islands.every(i => { const b = islandBounds(m, i); return b.x0 >= -1e-4 && b.y0 >= -1e-4 && b.x1 <= 1.0001 && b.y1 <= 1.0001; });
     const avg = a3t > 0 ? ts * Math.sqrt(cov / a3t) : 0;
-    const spread = dens.length ? (Math.max(...dens) / Math.max(Math.min(...dens), 1e-9)) : 1;
+    const spread = dens.length ? Math.max(...dens) : 1;
+    cov /= nMat;
     let flipped = 0; m.faces.forEach((_, i) => { if (!m.follow?.has(i) && m.faceAreaUV(i) < 0) flipped++; });
     const followers = m.follow?.size || 0;
     return { followers, seamVis: this.seamStats(), islands: m.islands.length, faces: m.faces.length, quads: m.faces.filter(f => f.v.length === 4).length, seams: m.edges.filter(e => e.cut).length,

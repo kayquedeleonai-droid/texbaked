@@ -276,7 +276,15 @@ function convexHull(points) {
 
 // ---------- organizar (empacotar) ----------
 // MaxRects (melhor lado curto) com giro de 90°; busca a maior escala que cabe.
-export function pack(mesh, islands, { margin = 4 / 1024, rotate = true, normalize = true, useImportance = true } = {}) {
+// cada material é um texture set = sua própria textura: organiza cada um no seu quadrado 0–1
+export function pack(mesh, islands, opts = {}) {
+  const by = new Map();
+  for (const isl of islands) { const m = mesh.faces[isl.faces[0]]?.mat ?? 0; if (!by.has(m)) by.set(m, []); by.get(m).push(isl); }
+  let last;
+  for (const list of by.values()) last = packGroup(mesh, list, opts);
+  return last;
+}
+function packGroup(mesh, islands, { margin = 4 / 1024, rotate = true, normalize = true, useImportance = true, shape = true } = {}) {
   if (!islands.length) return 0;
   if (normalize) equalizeDensity(mesh, islands, { useImportance });
   if (rotate) for (const isl of islands) minAreaRotate(mesh, isl, true);
@@ -326,6 +334,13 @@ export function pack(mesh, islands, { margin = 4 / 1024, rotate = true, normaliz
   }
   if (!bestRes) { bestRes = tryPack(lo); bestS = lo; }
   if (!bestRes) return 0;
+  // tenta encaixar pelo formato; se ganhar espaço, fica com ele
+  if (shape && islands.length <= 400) {
+    const snap = islands.map(isl => { const ts = new Set(); isl.faces.forEach(f => mesh.faces[f].t.forEach(t => ts.add(t))); return [...ts].map(t => [t, mesh.uv[t].slice()]); });
+    const s2 = packRaster(mesh, islands, { margin, rotate, startScale: bestS });
+    if (s2) return s2;
+    snap.forEach(list => list.forEach(([t, uv]) => { mesh.uv[t] = uv; }));
+  }
   for (const p of bestRes) {
     const isl = islands[p.b.i];
     const { x0, y0, w, h } = p.b;
@@ -386,7 +401,7 @@ export function faceStretch(mesh, island) {
 // 1) acha cilindros (canos, barris, cabos): regiões lisas cujas normais giram em volta de um eixo
 // 2) cada cilindro vira UMA ilha com UMA costura no lado escondido (oposto à câmera)
 // 3) o resto é dividido por ângulo; tudo é aberto (cilindro de quads = retificado) e organizado
-export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 0, -1], faceSet = null, packOpts = {}, faceVis = null, chart = null } = {}) {
+export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 0, -1], faceSet = null, packOpts = {}, faceVis = null, chart = null, merge = true, edgeVis = null, maxStretch = 1.12 } = {}) {
   const inSet = faceSet ? new Set(faceSet) : null;
   const normals = mesh.faces.map((_, i) => mesh.faceNormal(i));
   const dihedralOK = (e, maxDeg) => {
@@ -432,6 +447,11 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   // costuras do resto por ângulo
   const rest = mesh.faces.map((_, i) => i).filter(i => cylFace[i] < 0 && (!inSet || inSet.has(i)));
   if (chart) chart(mesh, angle, rest); else smartSeams(mesh, angle, rest);
+  let merged = null;
+  let relaxed = null;
+  if (edgeVis && rest.length) relaxed = relaxSeamsToHidden(mesh, rest, edgeVis, { angle: Math.min(85, angle + 10) });
+  if (merge && rest.length) merged = mergeCharts(mesh, rest, { edgeVis, maxStretch });
+  if (edgeVis && rest.length) { const r2 = relaxSeamsToHidden(mesh, rest, edgeVis, { angle: 89 }); relaxed.moves2 = r2.moves; }
   // cilindros: corta em volta deles (fronteira) e uma linha no lado escondido
   for (const c of cyl) {
     const set = new Set(c.faces);
@@ -488,7 +508,7 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   }
   const target = inSet ? islands.filter(i => i.faces.some(f => inSet.has(f))) : islands;
   pack(mesh, inSet ? target : islands, packOpts);
-  return { islands: islands.length, cylinders: cyl.length, rectified };
+  return { islands: islands.length, cylinders: cyl.length, rectified, merged, relaxed };
 }
 
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -511,4 +531,309 @@ function eigen3(A) {
     }
   }
   return { vals: [a[0][0], a[1][1], a[2][2]], vecs: v };
+}
+
+// ---------- juntar regiões (chart merging) ----------
+// Abre um conjunto de faces sem costura por dentro, direto nas posições, e mede a distorção.
+// Devolve o estiramento L2 (Sander) normalizado: 1 = perfeito; e quantos triângulos viraram.
+export function chartStretch(mesh, faces) {
+  const ids = new Map();
+  for (const fi of faces) for (const v of mesh.faces[fi].v) if (!ids.has(v)) ids.set(v, ids.size);
+  const n = ids.size; if (n < 3) return { stretch: 1, flips: 0 };
+  const isl = { faces };
+  // malha temporária: t = índice local (todas as faces da região compartilham vértices de UV)
+  const tmp = { faces: faces.map(fi => ({ v: mesh.faces[fi].v, t: mesh.faces[fi].v.map(v => ids.get(v)) })), pos: mesh.pos, uv: new Array(n),
+    faceNormal: i => mesh.faceNormal(faces[i]), faceArea3D: i => mesh.faceArea3D(faces[i]) };
+  tmp.faceAreaUV = i => { const f = tmp.faces[i]; let a = 0; for (let k = 0; k < f.t.length; k++) { const p = tmp.uv[f.t[k]], q = tmp.uv[f.t[(k + 1) % f.t.length]]; a += p[0] * q[1] - q[0] * p[1]; } return a / 2; };
+  lscm(tmp, { faces: faces.map((_, i) => i) });
+  if (!tmp.uv[0]) return { stretch: Infinity, flips: 1 };
+  let A3 = 0, A2 = 0;
+  const rec = [];
+  let flips = 0;
+  tmp.faces.forEach((f, i) => {
+    for (let k = 1; k + 1 < f.v.length; k++) {
+      const P = [mesh.pos[f.v[0]], mesh.pos[f.v[k]], mesh.pos[f.v[k + 1]]], Q = [tmp.uv[f.t[0]], tmp.uv[f.t[k]], tmp.uv[f.t[k + 1]]];
+      const a2 = ((Q[1][0] - Q[0][0]) * (Q[2][1] - Q[0][1]) - (Q[2][0] - Q[0][0]) * (Q[1][1] - Q[0][1])) / 2;
+      const e1 = P[1].map((x, j) => x - P[0][j]), e2 = P[2].map((x, j) => x - P[0][j]);
+      const c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const a3 = Math.hypot(...c) / 2;
+      if (a3 < 1e-14) continue;
+      if (a2 <= 0) { flips++; continue; }
+      // Sander: Ss, St a partir do mapa 2D -> 3D
+      const [s1, t1] = Q[0], [s2, t2] = Q[1], [s3, t3] = Q[2];
+      const Ss = [0, 1, 2].map(j => (P[0][j] * (t2 - t3) + P[1][j] * (t3 - t1) + P[2][j] * (t1 - t2)) / (2 * a2));
+      const St = [0, 1, 2].map(j => (P[0][j] * (s3 - s2) + P[1][j] * (s1 - s3) + P[2][j] * (s2 - s1)) / (2 * a2));
+      const a = Ss[0] ** 2 + Ss[1] ** 2 + Ss[2] ** 2, cc = St[0] ** 2 + St[1] ** 2 + St[2] ** 2;
+      rec.push([a3, (a + cc) / 2]); A3 += a3; A2 += a2;
+    }
+  });
+  if (!A3 || !A2) return { stretch: Infinity, flips };
+  // normaliza a escala: área 2D total = área 3D total
+  const k = A2 / A3;
+  let L2 = 0; for (const [a3, s] of rec) L2 += a3 * s * k;
+  return { stretch: Math.sqrt(L2 / A3), flips };
+}
+
+// Junta regiões vizinhas enquanto a abertura continuar boa. Pares com mais costura em comum
+// (ou, com visibilidade, com a costura mais à vista) vêm primeiro.
+// fixed: faces que não podem mudar (cilindros). Usa e libera os cortes do mesh.edges.
+export function mergeCharts(mesh, faces, { maxStretch = 1.12, vis = null, edgeVis = null, maxFaces = 6000, budgetMs = 6000 } = {}) {
+  const t0 = performance.now();
+  const inSet = new Set(faces);
+  const parent = new Int32Array(mesh.faces.length).map((_, i) => i);
+  const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  for (const e of mesh.edges) if (!e.cut && e.faces.length === 2 && inSet.has(e.faces[0][0]) && inSet.has(e.faces[1][0])) parent[find(e.faces[0][0])] = find(e.faces[1][0]);
+  const members = new Map();
+  for (const f of faces) { const r = find(f); if (!members.has(r)) members.set(r, []); members.get(r).push(f); }
+  const elen = e => { const a = mesh.pos[e.a], b = mesh.pos[e.b]; return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+  // perímetro e costura comum
+  const shared = () => {
+    const m = new Map(), per = new Map();
+    mesh.edges.forEach((e, ei) => {
+      if (e.faces.length !== 2) return;
+      const [f, g] = [e.faces[0][0], e.faces[1][0]];
+      if (!inSet.has(f) || !inSet.has(g)) return;
+      if (mesh.faces[f].mat !== mesh.faces[g].mat) return;
+      const a = find(f), b = find(g); if (a === b) return;
+      const l = elen(e), w = edgeVis ? 0.25 + edgeVis(e) : 1;
+      per.set(a, (per.get(a) || 0) + l); per.set(b, (per.get(b) || 0) + l);
+      const k = a < b ? a + ',' + b : b + ',' + a;
+      const s = m.get(k) || { a: Math.min(a, b), b: Math.max(a, b), len: 0, w: 0 };
+      s.len += l; s.w += l * w; m.set(k, s);
+    });
+    return { m, per };
+  };
+  const chiOf = list => {
+    const V = new Set(), E = new Set();
+    for (const fi of list) { for (const v of mesh.faces[fi].v) V.add(v); for (const ei of mesh.faces[fi].e) E.add(ei); }
+    return V.size - E.size + list.length;
+  };
+  // característica de Euler: juntar por um trecho só (χ = χa + χb − 1) ou tapar um buraco (χa + χb) pode;
+  // juntar por dois trechos cria anel/alça (χ menor) e não pode
+  const disc = (A, B, U) => chiOf(U) >= chiOf(A) + chiOf(B) - 1;
+  const failed = new Set();
+  let merges = 0, tries = 0;
+  for (let round = 0; round < 300; round++) {
+    const { m, per } = shared();
+    const cand = [...m.values()].map(s => ({ ...s, score: s.w / Math.min(per.get(s.a), per.get(s.b)) }))
+      .filter(s => !failed.has(s.a + ',' + s.b + ',' + members.get(s.a).length + ',' + members.get(s.b).length))
+      .sort((x, y) => y.score - x.score);
+    if (!cand.length) break;
+    const touched = new Set();
+    let did = 0;
+    for (const c of cand) {
+      if (performance.now() - t0 > budgetMs) break;
+      if (touched.has(c.a) || touched.has(c.b)) continue;
+      const A = members.get(c.a), B = members.get(c.b);
+      if (A && B && find(c.a) !== c.a) continue;
+      if (!A || !B || A.length + B.length > maxFaces) continue;
+      const U = A.concat(B);
+      tries++;
+      const key = c.a + ',' + c.b + ',' + A.length + ',' + B.length;
+      if (!disc(A, B, U)) { failed.add(key); continue; }
+      // pedacinho (poucas faces) grudando numa região grande: quase não distorce, não precisa reabrir para testar
+      const small = Math.max(A.length, B.length) >= 40 && Math.min(A.length, B.length) <= Math.max(8, 0.03 * Math.max(A.length, B.length));
+      if (!small) {
+        const r = chartStretch(mesh, U);
+        if (r.flips || r.stretch > maxStretch) { failed.add(key); continue; }
+      }
+      parent[c.b] = c.a; members.set(c.a, U); members.delete(c.b);
+      if (!small) touched.add(c.a);
+      touched.add(c.b); did++; merges++;
+    }
+    if (!did || performance.now() - t0 > budgetMs) break;
+  }
+  for (const e of mesh.edges) {
+    if (e.faces.length !== 2) continue;
+    const [f, g] = [e.faces[0][0], e.faces[1][0]];
+    if (!inSet.has(f) || !inSet.has(g)) continue;
+    e.cut = find(f) !== find(g) || mesh.faces[f].mat !== mesh.faces[g].mat;
+  }
+  return { merges, tries, charts: members.size, ms: Math.round(performance.now() - t0) };
+}
+
+// Empurra as costuras para onde o jogador não olha: troca faces da borda de uma região para a vizinha
+// quando isso diminui a "costura à vista" (comprimento × visibilidade), sem virar anel nem passar do ângulo.
+export function relaxSeamsToHidden(mesh, faces, edgeCost, { angle = 66, passes = 12, budgetMs = 5000 } = {}) {
+  const t0 = performance.now();
+  const inSet = new Set(faces);
+  const F = mesh.faces.length;
+  const chart = new Int32Array(F).fill(-1);
+  const parent = new Int32Array(F).map((_, i) => i);
+  const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  for (const e of mesh.edges) if (!e.cut && e.faces.length === 2 && inSet.has(e.faces[0][0]) && inSet.has(e.faces[1][0])) parent[find(e.faces[0][0])] = find(e.faces[1][0]);
+  for (const f of faces) chart[f] = find(f);
+  const normals = mesh.faces.map((_, i) => inSet.has(i) ? mesh.faceNormal(i) : null);
+  const area = mesh.faces.map((_, i) => inSet.has(i) ? mesh.faceArea3D(i) : 0);
+  // por região: soma das normais, contagem de vértices e arestas (para a característica de Euler)
+  const sum = new Map(), vc = new Map(), ec = new Map(), chi = new Map();
+  const inc = (m, k, d) => { const v = (m.get(k) || 0) + d; if (v) m.set(k, v); else m.delete(k); return v; };
+  for (const f of faces) {
+    const c = chart[f], n = normals[f], s = sum.get(c) || [0, 0, 0];
+    s[0] += n[0] * area[f]; s[1] += n[1] * area[f]; s[2] += n[2] * area[f]; sum.set(c, s);
+    for (const v of mesh.faces[f].v) inc(vc, v + '|' + c, 1);
+    for (const ei of mesh.faces[f].e) inc(ec, ei + '|' + c, 1);
+  }
+  const charts = new Set(faces.map(f => chart[f]));
+  for (const c of charts) chi.set(c, 0);
+  for (const k of vc.keys()) { const c = +k.split('|')[1]; chi.set(c, chi.get(c) + 1); }
+  for (const k of ec.keys()) { const c = +k.split('|')[1]; chi.set(c, chi.get(c) - 1); }
+  for (const f of faces) chi.set(chart[f], chi.get(chart[f]) + 1);
+  const cosT = Math.cos(angle * Math.PI / 180);
+  const cost = mesh.edges.map(e => e.faces.length === 2 ? edgeCost(e) : 0);
+  const neighbor = (f, ei) => { const e = mesh.edges[ei]; if (e.faces.length !== 2) return -1; const g = e.faces[0][0] === f ? e.faces[1][0] : e.faces[0][0]; return inSet.has(g) && mesh.faces[g].mat === mesh.faces[f].mat ? g : -1; };
+  // variação da característica de Euler ao tirar/colocar a face f na região c
+  const dChi = (f, c, sign) => {
+    let dv = 0, de = 0;
+    for (const v of mesh.faces[f].v) { const n = vc.get(v + '|' + c) || 0; if (sign < 0 ? n === 1 : n === 0) dv++; }
+    for (const ei of mesh.faces[f].e) { const n = ec.get(ei + '|' + c) || 0; if (sign < 0 ? n === 1 : n === 0) de++; }
+    return sign * (dv - de + 1);
+  };
+  let moves = 0;
+  for (let pass = 0; pass < passes; pass++) {
+    let did = 0;
+    for (const f of faces) {
+      if (performance.now() - t0 > budgetMs) break;
+      const A = chart[f];
+      // regiões vizinhas
+      const nb = new Map();
+      let gainBase = 0;
+      for (const ei of mesh.faces[f].e) {
+        const g = neighbor(f, ei); if (g < 0) continue;
+        const B = chart[g];
+        if (!nb.has(B)) nb.set(B, 0);
+        nb.set(B, nb.get(B) + cost[ei]);
+      }
+      if (![...nb.keys()].some(B => B !== A)) continue;
+      // custo de costura em volta de f se ela for para a região X = soma das arestas que ficam com vizinho de região diferente
+      const seamIf = X => { let s = 0; for (const ei of mesh.faces[f].e) { const g = neighbor(f, ei); if (g >= 0 && chart[g] !== X) s += cost[ei]; } return s; };
+      const cur = seamIf(A);
+      let best = null;
+      for (const B of nb.keys()) {
+        if (B === A) continue;
+        const gain = cur - seamIf(B);
+        if (gain <= 1e-9 || (best && gain <= best.gain)) continue;
+        // ângulo: a face precisa caber no cone da região B
+        const s = sum.get(B), l = Math.hypot(...s) || 1, n = normals[f];
+        if ((s[0] * n[0] + s[1] * n[1] + s[2] * n[2]) / l < cosT) continue;
+        // as duas regiões continuam discos
+        if (chi.get(A) + dChi(f, A, -1) !== 1 || chi.get(B) + dChi(f, B, 1) !== 1) continue;
+        best = { B, gain };
+      }
+      if (!best) continue;
+      const B = best.B, n = normals[f];
+      chi.set(A, chi.get(A) + dChi(f, A, -1)); chi.set(B, chi.get(B) + dChi(f, B, 1));
+      for (const v of mesh.faces[f].v) { inc(vc, v + '|' + A, -1); inc(vc, v + '|' + B, 1); }
+      for (const ei of mesh.faces[f].e) { inc(ec, ei + '|' + A, -1); inc(ec, ei + '|' + B, 1); }
+      const sa = sum.get(A), sb = sum.get(B);
+      for (let k = 0; k < 3; k++) { sa[k] -= n[k] * area[f]; sb[k] += n[k] * area[f]; }
+      chart[f] = B; did++; moves++;
+    }
+    if (!did || performance.now() - t0 > budgetMs) break;
+  }
+  for (const e of mesh.edges) {
+    if (e.faces.length !== 2) continue;
+    const [f, g] = [e.faces[0][0], e.faces[1][0]];
+    if (!inSet.has(f) || !inSet.has(g)) continue;
+    e.cut = chart[f] !== chart[g] || mesh.faces[f].mat !== mesh.faces[g].mat;
+  }
+  return { moves, ms: Math.round(performance.now() - t0) };
+}
+
+// ---------- organizar pelo formato (não pela caixa): encaixa ilhas tortas umas nas outras ----------
+// Rasteriza cada ilha numa grade, dilata pela margem e procura o primeiro lugar livre (de baixo para cima).
+// Busca binária da escala começando da escala das caixas (que sempre cabe). Volta false se não melhorar.
+export function packRaster(mesh, islands, { margin = 4 / 1024, rotate = true, G = 256, budgetMs = 4000, startScale = 0 } = {}) {
+  const t0 = performance.now();
+  if (!islands.length) return false;
+  const geo = islands.map(isl => {
+    const b = islandBounds(mesh, isl), tris = [];
+    for (const fi of isl.faces) { const f = mesh.faces[fi]; for (let k = 1; k + 1 < f.t.length; k++) tris.push([mesh.uv[f.t[0]], mesh.uv[f.t[k]], mesh.uv[f.t[k + 1]]]); }
+    return { isl, b, tris, area: b.w * b.h };
+  });
+  const mc = Math.max(1, Math.ceil(margin * G));
+  const maskOf = (g, s, rot) => {
+    const W0 = Math.max(1, Math.ceil(g.b.w * s * G)), H0 = Math.max(1, Math.ceil(g.b.h * s * G));
+    const w = (rot ? H0 : W0) + 2 * mc + 1, h = (rot ? W0 : H0) + 2 * mc + 1;
+    const core = new Uint8Array(w * h);
+    const P = p => { let x = (p[0] - g.b.x0) * s * G, y = (p[1] - g.b.y0) * s * G; if (rot) { const t = x; x = g.b.h * s * G - y; y = t; } return [x + mc, y + mc]; };
+    for (const t of g.tris) {
+      const [a, b, c] = t.map(P);
+      const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))), x1 = Math.min(w - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
+      const y0 = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]))), y1 = Math.min(h - 1, Math.ceil(Math.max(a[1], b[1], c[1])));
+      const d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        // célula toca o triângulo? testa o centro e os 4 cantos (conservador o bastante com a dilatação)
+        let hit = false;
+        for (const [ox, oy] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]]) {
+          if (Math.abs(d) < 1e-12) { hit = true; break; }
+          const u = x + ox, v = y + oy;
+          const w1 = ((b[0] - u) * (c[1] - v) - (c[0] - u) * (b[1] - v)) / d, w2 = ((c[0] - u) * (a[1] - v) - (a[0] - u) * (c[1] - v)) / d;
+          if (w1 >= -1e-6 && w2 >= -1e-6 && 1 - w1 - w2 >= -1e-6) { hit = true; break; }
+        }
+        if (hit) core[y * w + x] = 1;
+      }
+      // triângulos finos ou menores que uma célula: marca as células ao longo das arestas
+      for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+        const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) * 2));
+        for (let k = 0; k <= n; k++) {
+          const x = Math.floor(p[0] + (q[0] - p[0]) * k / n), y = Math.floor(p[1] + (q[1] - p[1]) * k / n);
+          if (x >= 0 && y >= 0 && x < w && y < h) core[y * w + x] = 1;
+        }
+      }
+    }
+    // dilata pela margem (a ilha "ocupa" a margem dela)
+    const m = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!core[y * w + x]) continue;
+      for (let dy = -mc; dy <= mc; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue; for (let dx = -mc; dx <= mc; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) m[yy * w + xx] = 1; } }
+    }
+    const runs = [];
+    for (let y = 0; y < h; y++) { let x = 0; while (x < w) { if (!m[y * w + x]) { x++; continue; } const a = x; while (x < w && m[y * w + x]) x++; runs.push([y, a, x - 1]); } }
+    return { w, h, runs, rot };
+  };
+  const tryPack = s => {
+    const occ = new Uint8Array(G * G), pre = new Int32Array(G * (G + 1));
+    const order = geo.map((g, i) => i).sort((a, b) => geo[b].area - geo[a].area);
+    const out = new Array(geo.length);
+    for (const i of order) {
+      if (performance.now() - t0 > budgetMs) return null;
+      const masks = [maskOf(geo[i], s, false)]; if (rotate && Math.abs(geo[i].b.w - geo[i].b.h) > 1e-6) masks.push(maskOf(geo[i], s, true));
+      let best = null;
+      for (const mk of masks) {
+        if (mk.w > G || mk.h > G) continue;
+        let found = null;
+        for (let y = 0; y + mk.h <= G && !found; y++) {
+          for (let x = 0; x + mk.w <= G; x++) {
+            let ok = true;
+            for (const [r, a, b] of mk.runs) { const row = (y + r) * (G + 1); if (pre[row + x + b + 1] - pre[row + x + a]) { ok = false; break; } }
+            if (ok) { found = { x, y }; break; }
+          }
+        }
+        if (found && (!best || found.y + mk.h < best.y + best.mk.h || (found.y + mk.h === best.y + best.mk.h && found.x < best.x))) best = { ...found, mk };
+      }
+      if (!best) return null;
+      const { x, y, mk } = best;
+      for (const [r, a, b] of mk.runs) for (let xx = x + a; xx <= x + b; xx++) occ[(y + r) * G + xx] = 1;
+      for (let r = 0; r < mk.h; r++) { const yy = y + r, row = yy * (G + 1); for (let xx = 0; xx < G; xx++) pre[row + xx + 1] = pre[row + xx] + occ[yy * G + xx]; }
+      out[i] = best;
+    }
+    return out;
+  };
+  let lo = startScale || 0, hi = (startScale || 1) * 1.8, res = null, sBest = 0;
+  if (lo) { res = tryPack(lo); if (!res) return false; sBest = lo; }
+  for (let it = 0; it < 9 && performance.now() - t0 < budgetMs; it++) {
+    const mid = (lo + hi) / 2, r = tryPack(mid);
+    if (r) { lo = mid; res = r; sBest = mid; } else hi = mid;
+  }
+  if (!res || sBest <= startScale * 1.01) return false;
+  geo.forEach((g, i) => {
+    const p = res[i], { x0, y0, h } = g.b;
+    transformIsland(mesh, g.isl, ([u, v]) => {
+      let x = (u - x0) * sBest, y = (v - y0) * sBest;
+      if (p.mk.rot) { const t = x; x = h * sBest - y; y = t; }
+      return [(p.x + mc) / G + x, (p.y + mc) / G + y];
+    });
+  });
+  return sBest;
 }

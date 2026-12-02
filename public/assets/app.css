@@ -316,3 +316,4 @@ button.ghost.strong{color:var(--bone);border-color:var(--grime2)}
 .prob .pb button{background:var(--wall2);border:1px solid var(--grime);border-radius:3px;color:var(--bone);font-size:12px;font-weight:600;padding:1px 8px;cursor:pointer}
 .prob .pb button:hover{border-color:var(--grime2)}
 .prob.ok{border-left-color:var(--ok)}
+.prob.info{border-left-color:#2ee6ff}

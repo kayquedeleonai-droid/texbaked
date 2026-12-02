@@ -158,6 +158,18 @@ export class UVMesh {
   isBorder(e) { return e.faces.length < 2; }
 
   // ilhas reais (pela UV) -> island[face] e lista
+  // ilhas inteiras em outro quadrado (UDIM) voltam para o 0–1 (deslocamento inteiro, mesma aparência)
+  wrapTiles() {
+    let n = 0;
+    for (const isl of this.computeIslands()) {
+      const ts = new Set(); for (const f of isl.faces) for (const t of this.faces[f].t) ts.add(t);
+      let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+      for (const t of ts) { const p = this.uv[t]; a = Math.min(a, p[0]); b = Math.min(b, p[1]); c = Math.max(c, p[0]); d = Math.max(d, p[1]); }
+      const su = Math.floor(a + 1e-4), sv = Math.floor(b + 1e-4);
+      if ((su || sv) && c - su <= 1.0001 && d - sv <= 1.0001) { for (const t of ts) { this.uv[t][0] -= su; this.uv[t][1] -= sv; } n++; }
+    }
+    return n;
+  }
   computeIslands() {
     const parent = this.faces.map((_, i) => i);
     const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };

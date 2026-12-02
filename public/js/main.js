@@ -4,7 +4,7 @@ import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
-import { loadModelFile, loadRoot, buildModel, classifyTexture, matchGroupToSet, CHANNELS } from './model.js';
+import { loadModelFile, loadRoot, buildModel, classifyTexture, matchGroupToSet, CHANNELS, extractGLBTextures } from './model.js';
 import { UVEditor, UVMesh } from './uv/editor.js';
 import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
 import { Viewport } from './viewport.js';
@@ -684,8 +684,27 @@ async function handleFiles(files) {
 async function openModel(file) {
   try {
     setBusy(`Lendo ${file.name}…`);
-    const m = await loadModelFile(file, { upAxis: state.upAxis });
+    const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true });
     setModel(m, file);
+    if (m.missingUV) {
+      // sem UV: em vez de recusar, abre o editor e faz uma automática só nas partes que não têm
+      setTimeout(async () => {
+        await setWorkspace('uv');
+        const msh = uv.mesh; if (!msh) return;
+        uv.selectNone?.();
+        msh.faces.forEach((_, fi) => { if (Math.abs(msh.faceAreaUV(fi)) < 1e-12) uv.sel.faces.add(fi); });
+        const all = uv.sel.faces.size === msh.faces.length;
+        if (all) uv.sel.faces.clear();
+        uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null);
+        toast(`${all ? 'O modelo não tinha UV' : m.missingUV + ' parte(s) não tinham UV'}: fiz uma abertura automática. Confira e clique em "Usar esta UV".`);
+      }, 50);
+    }
+    const names = [...state.groups.keys()];
+    if (!names.length || !m.sets.some(st => matchGroupToSet(names, st.name))) {
+      setBusy('Tirando as texturas de dentro do GLB…');
+      const tex = await extractGLBTextures(file).catch(e => (console.warn(e), []));
+      if (tex.length) { for (const g of state.groups.values()) for (const e of Object.values(g)) disposeEntry(e); state.groups.clear(); state.assign = []; await addTextures(tex); toast(`Usei as ${tex.length} texturas que vieram dentro do ${file.name}. Se trouxer as do Painter, elas substituem.`); }
+    }
   } catch (e) {
     console.error(e); toast('Não consegui abrir o modelo: ' + e.message);
   } finally { setBusy(null); }
@@ -701,7 +720,8 @@ function setModel(m, file) {
   $('#empty').classList.add('hide');
   const info = $('#modelInfo'); info.hidden = false;
   info.innerHTML = `<b>${esc(file.name)}</b><br>${m.tris.toLocaleString('pt-BR')} triângulos · ${m.sets.length} ${m.sets.length > 1 ? 'materiais (texture sets)' : 'material'}` +
-    m.warnings.map(w => `<span class="warn">⚠ ${esc(w)}</span>`).join('');
+    m.warnings.map(w => `<span class="warn">⚠ ${esc(w)}</span>`).join('') +
+    (m.tris > 20000 ? `<span class="warn">⚠ ${Math.round(m.tris / 1000)} mil triângulos é muito para o AC (modelos do jogo costumam ter até uns 3 mil). Se este for o modelo detalhado, use ele em <b>High poly</b> e carregue o low poly aqui.</span>` : '');
   $('#stModel').innerHTML = `Modelo: <b>${esc(file.name)}</b> · ${m.tris.toLocaleString('pt-BR')} tri`;
   $('#barInfo').textContent = `${file.name} · ${m.sets.map(s => s.name).join(', ')}`;
   renderSets(); updateDownloads(); changed();
@@ -1393,7 +1413,7 @@ const uv = new UVEditor({
   onChange: () => { $('#uvWarn').hidden = !uv.dirty; },
 });
 let uvSource = null;
-const uvState = { angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false };
+const uvState = { join: 3, angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false };
 async function loadUVMesh() {
   const f = state.modelFile; if (!f) return false;
   if (uvSource === f && uv.mesh) return true;
@@ -1401,7 +1421,7 @@ async function loadUVMesh() {
   try {
     let mesh;
     if (/\.obj$/i.test(f.name)) {
-      mesh = UVMesh.fromOBJ(await f.text());
+      mesh = UVMesh.fromOBJ(await f.text()); mesh.wrapTiles();
       if (state.upAxis === 'z') { for (const p of mesh.pos) { const y = p[1]; p[1] = p[2]; p[2] = -y; } mesh.faces.forEach(fc => fc.n = fc.n.map(n => n && [n[0], n[2], -n[1]])); }
     } else mesh = UVMesh.fromObject3D(await loadRoot(f), state.upAxis);
     uv.load(mesh); uvSource = f;
@@ -1438,7 +1458,9 @@ $('#ws').addEventListener('click', e => { const b = e.target.closest('button'); 
 const uvRows = [
   slider(null, 'Ângulo', 20, 89, 1, deg, { get: () => uvState.angle, set: v => uvState.angle = v, kind: 'view', tip: 'Faces que dobram mais que isso viram ilhas separadas' }),
   toggle(null, 'Cilindros inteiros', { get: () => uvState.cylinders, set: v => uvState.cylinders = v, kind: 'view', tip: 'Acha canos e barris e abre como um retângulo só, com a costura escondida' }),
+  slider(null, 'Juntar ilhas', 0, 10, 1, v => v == 0 ? 'não' : v <= 3 ? 'pouco' : v <= 6 ? 'médio' : 'muito', { get: () => uvState.join, set: v => { uvState.join = v; uv.maxStretch = v ? 1.03 + v * 0.035 : 0; }, kind: 'view', tip: 'Mais = menos ilhas e menos costura, aceitando um pouco de esticado. Menos = cada pedaço sem distorção.' }),
 ];
+uv.maxStretch = 1.03 + uvState.join * 0.035;
 uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
 [
   seg(null, 'O modelo fica', [['floor', 'No chão'], ['eye', 'Na altura do olho'], ['high', 'No alto']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'De onde o jogador costuma olhar para ele' }),
@@ -1501,13 +1523,13 @@ function showSym(s) {
 uv.onModeChange = v => setUVMode(v);
 uv.onProblems = list => {
   const box = $('#uvProblems'); box.innerHTML = '';
-  const errs = list.filter(p => p.sev === 'erro').length;
+  const errs = list.filter(p => p.sev === 'erro').length; list = list.slice().sort((a, b) => ({ erro: 0, aviso: 1, info: 2 }[a.sev] - { erro: 0, aviso: 1, info: 2 }[b.sev]));
   const pc = $('#uvProbCount'); pc.textContent = list.length ? `${list.length} (${errs} erro${errs === 1 ? '' : 's'})` : 'tudo certo'; pc.className = 'pcount ' + (errs ? 'bad' : list.length ? '' : 'ok');
   if (!list.length) { box.innerHTML = '<div class="prob ok"><b>✓ Nenhum problema</b><small>Nada fora do quadrado, sobreposto, virado, dobrado ou minúsculo.</small></div>'; return; }
   for (const p of list) {
     const d = document.createElement('div'); d.className = 'prob ' + p.sev;
     const n = p.edges ? p.edges.length + ' arestas' : p.islands?.length ? p.islands.length + ' ilha(s)' : '';
-    d.innerHTML = `<b>${p.sev === 'erro' ? '⛔' : '⚠'} ${esc(p.title)}${n ? ` · ${n}` : ''}</b><small>${esc(p.desc)}</small><div class="pb">${(p.islands?.length || p.edges || p.faces) ? '<button class="show">Mostrar</button>' : ''}<button class="fix">Consertar</button></div>`;
+    d.innerHTML = `<b>${p.sev === 'erro' ? '⛔' : p.sev === 'info' ? 'ℹ' : '⚠'} ${esc(p.title)}${n ? ` · ${n}` : ''}</b><small>${esc(p.desc)}</small><div class="pb">${(p.islands?.length || p.edges || p.faces) ? '<button class="show">Mostrar</button>' : ''}<button class="fix">${p.fix === 'unstack' ? 'Separar' : 'Consertar'}</button></div>`;
     d.querySelector('.show')?.addEventListener('click', () => uv.showProblem(p));
     d.querySelector('.fix').addEventListener('click', () => { if (p.fix === 'hide') UV_ACTIONS.hidden(); else uv.fixProblem(p); });
     box.appendChild(d);
