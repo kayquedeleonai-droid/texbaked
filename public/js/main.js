@@ -31,7 +31,7 @@ const PRESETS = [
   { name: 'Interior', color: '#6d5a48', tip: 'Ambiente escuro e quente; combine com luzes pontuais.',
     s: { sky: { enabled: true, intensity: 0.55, skyColor: '#8f8577', groundColor: '#3a332c' }, sun: { enabled: true, color: '#ffe2b8', intensity: 1.2, azimuth: 120, elevation: 65, softness: 10 } } },
   { name: 'Só AO', color: '#ffffff', tip: 'Branco puro: gera só a oclusão (para usar no Painter ou multiplicar).',
-    s: { sky: { enabled: true, intensity: 1, skyColor: '#ffffff', groundColor: '#ffffff' }, sun: { enabled: false }, gi: { enabled: false } } },
+    s: { sky: { enabled: true, intensity: 1, skyColor: '#ffffff', groundColor: '#ffffff' }, sun: { enabled: false }, gi: { enabled: false }, output: { mode: 'ao' } } },
 ];
 
 let S = loadSettings();
@@ -173,6 +173,7 @@ PRESETS.forEach(p => {
   b.addEventListener('click', () => {
     deepMerge(S, structuredClone(p.s));
     if (!p.s.gi) S.gi.enabled = true;
+    if (!p.s.output) S.output.mode = 'final';
     presetBox.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
     syncAll(); changed();
   });
@@ -335,6 +336,13 @@ function updateDownloads() {
   if (state.model.sets.length > 1) {
     const b = document.createElement('button'); b.className = 'ghost'; b.textContent = 'Baixar todas (.zip)';
     b.addEventListener('click', downloadZip); box.appendChild(b);
+  }
+  if (link.port) {
+    const b = document.createElement('button'); b.className = 'ghost';
+    const dir = link.manifest?.outputDir;
+    b.textContent = dir ? 'Salvar na pasta do Painter' : 'Salvar pelo Painter (escolha a pasta no plugin)';
+    if (dir) b.title = dir;
+    b.addEventListener('click', linkSaveAll); box.appendChild(b);
   }
 }
 function fileNameFor(setName, ext) {
@@ -574,10 +582,10 @@ function setMode(m) {
   $('#wrapUV').hidden = m !== 'flat';
   $('#viewHint').textContent = m === 'flat' ? 'Arraste para mover · roda para zoom' : 'Arraste para girar · roda para zoom · botão direito para mover';
   view.gizmos.visible = m !== 'flat' && $('#chkGizmos').checked;
-  view.tcHelper.visible = view.gizmos.visible;
+  view.tcHelper.visible = view.gizmos.visible && !!view.tc.object;
 }
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.v); });
-$('#chkGizmos').addEventListener('change', e => { view.gizmos.visible = e.target.checked && view.mode !== 'flat'; view.tcHelper.visible = view.gizmos.visible; if (!e.target.checked) view.selectPoint(-1); });
+$('#chkGizmos').addEventListener('change', e => { view.gizmos.visible = e.target.checked && view.mode !== 'flat'; view.tcHelper.visible = view.gizmos.visible && !!view.tc.object; if (!e.target.checked) view.selectPoint(-1); });
 $('#chkGrid').addEventListener('change', e => { view.grid.visible = e.target.checked; });
 $('#chkUV').addEventListener('change', e => { view.uvLines.visible = e.target.checked; });
 const acl = $('#acLight');
@@ -597,6 +605,110 @@ window.addEventListener('keydown', e => {
   else if (k === 'w') view.tc.setMode('translate');
 });
 
+// ---------------- link com o Substance Painter ----------------
+const LINK_PORTS = [47800, 47801, 47802, 47803, 47804, 47805];
+const link = { port: null, version: 0, meshKey: '', busy: false, fails: 0, timer: 0, manifest: null };
+const linkUrl = p => `http://127.0.0.1:${link.port}${p}`;
+async function fetchT(url, opts = {}, ms = 1500) {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { cache: 'no-store', ...opts, signal: ctrl.signal }); } finally { clearTimeout(t); }
+}
+async function linkConnect(prefer, quiet = false) {
+  const ports = prefer ? [prefer, ...LINK_PORTS.filter(p => p !== prefer)] : LINK_PORTS;
+  setLinkUI('busy', 'Procurando o plugin…');
+  for (const p of ports) {
+    try {
+      const r = await fetchT(`http://127.0.0.1:${p}/manifest`, {}, 1200);
+      const j = await r.json();
+      if (j.app === 'texbaked-link') {
+        link.port = p; link.version = 0; link.fails = 0;
+        clearInterval(link.timer); link.timer = setInterval(linkPoll, 1200);
+        $('#linkOpt').hidden = false;
+        try { $('#chkAutoBake').checked = localStorage.getItem('texbaked:autobake') === '1'; } catch {}
+        await linkPoll();
+        return true;
+      }
+    } catch {}
+  }
+  setLinkUI('', 'Desconectado');
+  if (!quiet) toast('Não achei o TexBaked Link. Abra o Painter com o plugin ativo (veja a Ajuda).');
+  return false;
+}
+function linkDisconnect() {
+  clearInterval(link.timer); link.port = null; link.manifest = null;
+  $('#linkOpt').hidden = true; setLinkUI('', 'Desconectado'); updateDownloads();
+}
+function setLinkUI(cls, msg) {
+  const box = $('#linkBox');
+  box.className = 'link' + (cls ? ' ' + cls : '');
+  $('#linkTxt').innerHTML = `<b>Substance Painter</b><small>${esc(msg)}</small>`;
+  $('#btnLink').textContent = link.port ? 'Desconectar' : 'Conectar';
+}
+async function linkPoll() {
+  if (!link.port || link.busy) return;
+  try {
+    const r = await fetchT(linkUrl('/manifest'));
+    const j = await r.json();
+    link.fails = 0; link.manifest = j;
+    if (j.version > 0 && j.version !== link.version) await linkReceive(j);
+    else setLinkUI('on', `${j.project || 'Conectado'} · porta ${link.port}${j.version ? '' : ' · aguardando envio'}`);
+  } catch {
+    if (++link.fails >= 3) { setLinkUI('busy', 'Sem resposta do Painter… tentando de novo'); }
+    if (link.fails >= 10) { linkDisconnect(); toast('O Painter parou de responder. Conecte de novo quando ele estiver aberto.'); }
+  }
+}
+async function linkReceive(j) {
+  link.busy = true;
+  setLinkUI('busy', 'Recebendo do Painter…');
+  try {
+    const get = async name => {
+      const r = await fetchT(linkUrl('/file/' + encodeURIComponent(name)), {}, 120000);
+      if (!r.ok) throw new Error(name);
+      return new File([await r.blob()], name);
+    };
+    const files = [];
+    if (j.mesh) {
+      const key = `${j.mesh.name}|${j.mesh.size}|${j.mesh.mtime}`;
+      if (key !== link.meshKey || !state.model) { files.push(await get(j.mesh.name)); link.meshKey = key; }
+    }
+    const texFiles = await Promise.all((j.textures || []).map(get));
+    // as texturas novas do Painter substituem as anteriores
+    for (const g of state.groups.values()) Object.values(g).forEach(e => e && e.tex && disposeEntry(e));
+    state.groups.clear();
+    S.material.normalDirectX = j.normalFormat === 'directx';
+    await handleFiles([...files, ...texFiles]);
+    link.version = j.version;
+    setLinkUI('on', `${j.project || 'Projeto'} · recebido às ${new Date().toLocaleTimeString('pt-BR')}`);
+    toast(`Recebido do Painter: ${texFiles.length} texturas${files.length ? ' + modelo' : ''}`, 'ok');
+    if ($('#chkAutoBake').checked) runBake('final');
+  } catch (e) {
+    console.error(e); setLinkUI('busy', 'Falha ao receber: ' + e.message);
+    link.version = j.version; // não fica tentando em loop
+  } finally { link.busy = false; }
+}
+async function linkSaveAll() {
+  if (!link.port || !state.baked) return;
+  const ext = S.output.format === 'jpg' ? 'jpg' : 'png';
+  let saved = [];
+  try {
+    for (let i = 0; i < state.model.sets.length; i++) {
+      const name = fileNameFor(state.model.sets[i].name, ext);
+      const blob = await encode(i);
+      const r = await fetchT(linkUrl('/baked?name=' + encodeURIComponent(name)), { method: 'POST', body: blob, headers: { 'Content-Type': 'application/octet-stream' } }, 60000);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || r.status);
+      saved.push(j.path);
+    }
+    toast(`Salvo: ${saved.join(', ')}`, 'ok');
+  } catch (e) { toast('Não consegui salvar pelo Painter: ' + e.message); }
+}
+$('#btnLink').addEventListener('click', () => link.port ? linkDisconnect() : linkConnect());
+$('#chkAutoBake').addEventListener('change', e => { try { localStorage.setItem('texbaked:autobake', e.target.checked ? '1' : '0'); } catch {} });
+{
+  const p = new URLSearchParams(location.search).get('link');
+  if (p) linkConnect(+p || 47800, false);
+}
+
 // ---------------- utilidades ----------------
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 let toastTimer = 0;
@@ -607,6 +719,6 @@ function toast(msg, kind = '') {
 function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
-window.texbaked = { idle: async () => { await new Promise(r => setTimeout(r, 300)); while (job || pending) await new Promise(r => setTimeout(r, 100)); }, state, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); }, baker, view, runBake, loadDemo, setMode, handleFiles, buildModel, QUALITY };
+window.texbaked = { link, linkConnect, linkSaveAll, idle: async () => { await new Promise(r => setTimeout(r, 300)); while (job || pending) await new Promise(r => setTimeout(r, 100)); }, state, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); }, baker, view, runBake, loadDemo, setMode, handleFiles, buildModel, QUALITY };
 renderPoints();
 updateDownloads();

@@ -1,0 +1,40 @@
+# TexBaked · CubeForge
+
+Transforma as texturas PBR do Substance Painter (BaseColor, Normal, Roughness, Metallic, AO, Emissive) em **uma textura só**, com luz, sombra, oclusão e luz rebatida assadas. Feito para o AssaultCube, que não tem PBR.
+
+Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estático.
+
+## O que ele faz
+- **Sol** com sombra projetada (macia ou dura) de uma parte do modelo na outra.
+- **Céu + oclusão**: luz ambiente com cor de céu e de chão; cantos, frestas e o lado de dentro escurecem.
+- **Luz rebatida (GI)**: a luz quica entre as partes (2 rebatidas na qualidade Boa/Máxima), com filtro que respeita a geometria.
+- **Luzes pontuais** (até 3) com sombra macia, posicionadas arrastando no 3D.
+- Normal map (OpenGL ou DirectX), rugosidade e metal viram brilho falso; AO do Painter; emissivo.
+- Vários materiais (texture sets) = várias texturas de saída. OBJ, FBX e GLB.
+- Saída PNG/JPG de 256 a 4096, com margem (padding) para não aparecer costura.
+- Prévia ao vivo, vista PBR, vista 2D com as linhas da UV e simulação da luz do mapa do AC.
+- **Link com o Painter** (`public/plugin/texbaked_link.py`): cada Ctrl+S no Painter manda texturas e modelo para o TexBaked, que refaz o bake sozinho e pode salvar o resultado direto numa pasta.
+
+## Estrutura
+- `public/` – o site (abre `index.html`). `js/baker.js` é o motor de bake; `js/model.js` lê os modelos; `js/viewport.js` é a vista 3D/2D; `js/main.js` é a interface.
+- `public/vendor/three/` – three.js r187 (MIT), sem etapa de build.
+- `public/demo/` – caixa de exemplo (gerada por `tools/make_demo.py`).
+- `public/plugin/texbaked_link.py` – plugin do Substance 3D Painter.
+- `wrangler.jsonc` – publicação na Cloudflare (Worker só com arquivos estáticos).
+
+## Rodar no computador
+```
+cd public && python -m http.server 8080
+```
+e abra http://localhost:8080
+
+## Publicar na Cloudflare
+Painel da Cloudflare → Workers & Pages → Create → Import a repository → `texbaked`. Deixe o build command vazio; o deploy usa `npx wrangler deploy` com o `wrangler.jsonc`. Depois, em Settings → Domains & Routes, adicione o domínio (ex.: `texbaked.kayquedeleon.app`). Se usar outro endereço, troque `APP_URL` no plugin ou no campo “Endereço do TexBaked” do painel do plugin.
+
+## Plugin do Painter
+Copie `texbaked_link.py` para `Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/`, recarregue os plugins (menu Python) e ative *texbaked_link*. O painel **TexBaked Link** aparece no menu Window. O servidor do plugin escuta só em `127.0.0.1` (portas 47800–47805) e só aceita o site do TexBaked e `localhost`.
+
+Teste do servidor sem Painter: `python texbaked_link.py PASTA_COM_TEXTURAS PASTA_DE_SAIDA` e abra o TexBaked com `?link=47800`.
+
+## Licenças
+three.js: MIT. Fontes Teko e Barlow Semi Condensed: SIL OFL (`public/assets/fonts`). Código do TexBaked © Kayque Deleon / CubeForge.

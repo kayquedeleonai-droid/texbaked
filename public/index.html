@@ -21,6 +21,7 @@
     </div>
     <div class="bar-mid" id="barInfo">Solte um modelo OBJ ou FBX e as texturas do Painter para começar</div>
     <div class="bar-right">
+      <a class="ghost btnlike" href="plugin/texbaked_link.py" download title="Plugin para ligar o Substance Painter ao TexBaked (veja a Ajuda)">Plugin do Painter</a>
       <button class="ghost" id="btnDemo" title="Carrega uma caixa de exemplo com texturas PBR">Exemplo</button>
       <button class="ghost" id="btnReset" title="Volta a luz e as opções para o padrão">Restaurar padrão</button>
       <button class="ghost" id="btnHelp">Ajuda</button>
@@ -49,6 +50,12 @@
         <span class="drop-icon" aria-hidden="true">▦</span>
         <span class="drop-txt"><b>Solte as texturas do Painter</b><br><small>BaseColor, Normal, Roughness, Metallic, AO, Emissive</small></span>
       </label>
+      <div class="link" id="linkBox">
+        <span class="ldot" id="linkDot"></span>
+        <span class="ltxt" id="linkTxt"><b>Substance Painter</b><br><small>Desconectado</small></span>
+        <button class="mini" id="btnLink" title="Conecta ao plugin TexBaked Link aberto no Painter">Conectar</button>
+      </div>
+      <label class="chk linkopt" id="linkOpt" hidden title="Quando chegar coisa nova do Painter, faz o bake final sozinho"><input type="checkbox" id="chkAutoBake"><span>Bake final automático ao receber</span></label>
       <div id="sets" class="sets"></div>
       <div class="row">
         <span class="lbl">Normal map</span>
@@ -150,6 +157,8 @@
   <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte do modelo na outra. O <b>céu</b> dá a luz ambiente e escurece cantos, frestas e o lado de dentro (oclusão). A <b>luz rebatida</b> faz a luz quicar: uma parede iluminada clareia o canto ao lado e pega um pouco da cor dela, e o emissivo ilumina o que está em volta. <b>Luzes pontuais</b> servem para lâmpadas, brilho de tela, fogo etc.; arraste a bolinha no 3D para posicionar.</p>
   <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use uma luz de cima (predefinição <i>Neutra AC</i>) para modelos que giram no mapa, e luz mais dramática só para o que fica sempre na mesma posição. Teste com o controle <i>Luz do mapa (AC)</i> embaixo do 3D.</p>
   <p><b>Saída</b>: a textura final é PNG ou JPG, quadrada, em potência de 2 (até 4096). A <b>margem</b> estende a cor para fora das ilhas da UV e evita costuras.</p>
+  <p><b>Link com o Painter</b>: copie <code>texbaked_link.py</code> (botão <i>Baixar o plugin</i> abaixo) para <code>Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/</code>, recarregue os plugins no menu Python e ative <i>texbaked_link</i>. No painel <i>TexBaked Link</i>, clique em <i>Abrir o TexBaked</i>. A partir daí, cada <b>Ctrl+S</b> no Painter manda as texturas (e o modelo) para cá e o bake se refaz sozinho. Com uma pasta escolhida no painel, o botão <i>Salvar na pasta do Painter</i> grava a textura assada direto nela (por exemplo, na pasta do modelo no AssaultCube). Se o navegador pedir para acessar dispositivos da rede local, permita: a conexão é só com o seu próprio computador.</p>
+  <p><a class="primary-link" href="plugin/texbaked_link.py" download>Baixar o plugin do Painter (texbaked_link.py)</a></p>
   <p class="keys"><kbd>B</kbd> bake · <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> trocar a vista · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz selecionada</p>
   <form method="dialog"><button class="primary">Entendi</button></form>
 </dialog>

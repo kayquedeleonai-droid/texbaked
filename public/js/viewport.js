@@ -64,6 +64,7 @@ export class Viewport {
     this.tc.setSize(0.8);
     this.tcHelper = this.tc.getHelper();
     this.scene.add(this.tcHelper);
+    this.tc.detach();
     this.tc.addEventListener('dragging-changed', e => { this.controls.enabled = !e.value; if (!e.value) this.onPointDragEnd?.(); });
     this.tc.addEventListener('objectChange', () => {
       const o = this.tc.object; if (!o || !this.bounds) return;
