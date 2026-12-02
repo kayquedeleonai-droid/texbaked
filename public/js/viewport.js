@@ -111,14 +111,13 @@ export class Viewport {
 
     this.meshes = []; this.bakedMats = []; this.pbrMats = [];
     this.resize();
-    new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
+    new ResizeObserver(() => this.resize()).observe(canvas);
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
   }
 
   resize() {
-    const el = this.canvas.parentElement;
-    const w = el.clientWidth, h = el.clientHeight;
+    const w = this.canvas.clientWidth || this.canvas.parentElement.clientWidth, h = this.canvas.clientHeight || this.canvas.parentElement.clientHeight;
     this.R.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.R.setSize(w, h, false);
     this.camera.aspect = w / Math.max(h, 1); this.camera.updateProjectionMatrix();

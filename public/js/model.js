@@ -10,22 +10,20 @@ const silentManager = new THREE.LoadingManager();
 // O FBX costuma apontar para texturas do computador de quem exportou; não buscamos nada.
 silentManager.setURLModifier(() => 'data:image/gif;base64,R0lGODlhAQABAAAAACw=');
 
-export async function loadModelFile(file, { upAxis = 'y' } = {}) {
-  const name = file.name;
-  const ext = name.split('.').pop().toLowerCase();
-  let root;
-  if (ext === 'obj') {
-    root = new OBJLoader().parse(await file.text());
-  } else if (ext === 'fbx') {
-    const buf = await file.arrayBuffer();
-    root = new FBXLoader(silentManager).parse(buf, '');
-  } else if (ext === 'glb' || ext === 'gltf') {
+// lê o arquivo e devolve o objeto do three (sem processar)
+export async function loadRoot(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (ext === 'obj') return new OBJLoader().parse(await file.text());
+  if (ext === 'fbx') return new FBXLoader(silentManager).parse(await file.arrayBuffer(), '');
+  if (ext === 'glb' || ext === 'gltf') {
     const data = ext === 'glb' ? await file.arrayBuffer() : await file.text();
-    root = await new Promise((res, rej) => new GLTFLoader(silentManager).parse(data, '', g => res(g.scene), rej));
-  } else {
-    throw new Error(`Formato .${ext} não suportado. Use OBJ ou FBX (GLB também funciona).`);
+    return new Promise((res, rej) => new GLTFLoader(silentManager).parse(data, '', g => res(g.scene), rej));
   }
-  return buildModel(root, { name, upAxis });
+  throw new Error(`Formato .${ext} não suportado. Use OBJ ou FBX (GLB também funciona).`);
+}
+
+export async function loadModelFile(file, { upAxis = 'y' } = {}) {
+  return buildModel(await loadRoot(file), { name: file.name, upAxis });
 }
 
 export function buildModel(root, { name = 'modelo', upAxis = 'y' } = {}) {

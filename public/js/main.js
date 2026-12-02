@@ -4,7 +4,8 @@ import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
-import { loadModelFile, buildModel, classifyTexture, matchGroupToSet, CHANNELS } from './model.js';
+import { loadModelFile, loadRoot, buildModel, classifyTexture, matchGroupToSet, CHANNELS } from './model.js';
+import { UVEditor, UVMesh } from './uv/editor.js';
 import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
 import { Viewport } from './viewport.js';
 import { buildProject, parseProject, recent } from './project.js';
@@ -1148,6 +1149,112 @@ async function renderRecent() {
 }
 renderRecent();
 
+// ---------------- editor de UV ----------------
+const uv = new UVEditor({
+  view, canvas: $('#uv2d'), toast,
+  getTexSize: () => S.output.res || 1024,
+  getUnderlay: () => { const t = texturesForBaker()[0]; return t?.base?.image || null; },
+  onChange: () => { $('#uvWarn').hidden = !uv.dirty; },
+});
+let uvSource = null;
+const uvState = { angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true };
+async function loadUVMesh() {
+  const f = state.modelFile; if (!f) return false;
+  if (uvSource === f && uv.mesh) return true;
+  setBusy('Preparando a malha para a UV…');
+  try {
+    let mesh;
+    if (/\.obj$/i.test(f.name)) {
+      mesh = UVMesh.fromOBJ(await f.text());
+      if (state.upAxis === 'z') { for (const p of mesh.pos) { const y = p[1]; p[1] = p[2]; p[2] = -y; } mesh.faces.forEach(fc => fc.n = fc.n.map(n => n && [n[0], n[2], -n[1]])); }
+    } else mesh = UVMesh.fromObject3D(await loadRoot(f), state.upAxis);
+    uv.load(mesh); uvSource = f;
+    return true;
+  } catch (e) { console.error(e); toast('Não consegui preparar a malha: ' + e.message); return false; }
+  finally { setBusy(null); }
+}
+async function setWorkspace(ws) {
+  if (ws === 'uv') {
+    if (!state.model) { toast('Carregue um modelo primeiro.'); return; }
+    if (!(await loadUVMesh())) return;
+    if (prog.active) stopBake();
+    setPaint(false); view.selectLight(-1);
+  } else if (uv.dirty && !confirm('A UV mudou e ainda não foi usada no bake. Sair mesmo assim? (Use "Usar esta UV" para aplicar.)')) return;
+  const on = ws === 'uv';
+  $('#app').classList.toggle('uvmode', on);
+  $('#uvPanel').hidden = !on; $('#uv2d').hidden = !on; $('#uvLabels').hidden = !on;
+  $('#ws').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === ws));
+  view.gizmos.visible = !on && $('#chkGizmos').checked;
+  view.grid.visible = !on && $('#chkGrid').checked;
+  uv.setActive(on);
+  requestAnimationFrame(() => { view.resize(); uv.resize(); });
+  if (!on && view.mode === 'flat') view.setMode('baked');
+}
+$('#ws').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setWorkspace(b.dataset.v); });
+
+// controles do painel de UV
+const uvRows = [
+  slider(null, 'Ângulo', 20, 89, 1, deg, { get: () => uvState.angle, set: v => uvState.angle = v, kind: 'view', tip: 'Faces que dobram mais que isso viram ilhas separadas' }),
+  toggle(null, 'Cilindros inteiros', { get: () => uvState.cylinders, set: v => uvState.cylinders = v, kind: 'view', tip: 'Acha canos e barris e abre como um retângulo só, com a costura escondida' }),
+];
+uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
+const packRows = [
+  slider(null, 'Importância', 0.25, 4, 0.25, v => v + '×', { get: () => uvState.importance, set: v => uvState.importance = v, kind: 'view', tip: 'Peças que mais aparecem: 2× = o dobro de pixels por metro' }),
+  slider(null, 'Margem', 0, 32, 1, px, { get: () => uvState.margin, set: v => { uvState.margin = v; uv.marginPx = v; }, kind: 'view', tip: 'Espaço entre as ilhas, em pixels da textura' }),
+  toggle(null, 'Girar ilhas', { get: () => uvState.rotate, set: v => { uvState.rotate = v; uv.allowRotate = v; }, kind: 'view' }),
+  toggle(null, 'Densidade igual', { get: () => uvState.keep, set: v => { uvState.keep = v; uv.keepDensity = v; }, kind: 'view', tip: 'Todas as ilhas com os mesmos pixels por metro (vezes a importância)' }),
+];
+packRows.forEach(r => $('#uvPackCtl').appendChild(r));
+uv.marginPx = uvState.margin; uv.allowRotate = uvState.rotate; uv.keepDensity = uvState.keep;
+function hideDir() {
+  // costura do cilindro vai para o lado oposto ao da câmera
+  const c = view.camera.position.clone().sub(view.controls.target).normalize().negate();
+  return [c.x, c.y, c.z];
+}
+const UV_ACTIONS = {
+  all: () => uv.selectAll(), none: () => uv.selectNone(), loop: () => uv.selectLoop(), seams: () => uv.selectSeams(),
+  cut: () => uv.markSeams(true), uncut: () => uv.markSeams(false), weld: () => uv.weld(), auto: () => uv.autoSeams(uvState.angle),
+  smart: () => uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null) ,
+  unwrap: () => uv.unwrap(false), unwrapAll: () => uv.unwrap(true), rectify: () => uv.rectifySel(), quads: () => uv.trisToQuads(),
+  'rot90': () => uv.rotate(-90), 'rot-90': () => uv.rotate(90), straight: () => uv.straighten(), flipu: () => uv.flip('u'), flipv: () => uv.flip('v'),
+  bigger: () => uv.scaleSel(1.1), smaller: () => uv.scaleSel(1 / 1.1),
+  imp: () => uv.setImportance(uvState.importance), equal: () => uv.equalize(), pack: () => uv.packAll(),
+  undo: () => uv.undoStep(-1), redo: () => uv.undoStep(1),
+  obj: () => { if (!uv.mesh) return; saveBlob(new Blob([uv.mesh.toOBJ(proj.name)], { type: 'text/plain' }), (state.modelFile?.name.replace(/\.[^.]+$/, '').replace(/_uv$/, '') || 'modelo') + '_uv.obj'); },
+};
+$('#uvPanel').addEventListener('click', e => {
+  const b = e.target.closest('[data-uv]'); if (!b) return;
+  if (!uv.mesh) return toast('Carregue um modelo primeiro.');
+  const a = b.dataset.uv;
+  if (a === 'smart' && !uvState.cylinders) return uv.smart(uvState.angle, null);
+  UV_ACTIONS[a]?.();
+});
+// o "smart" sem cilindros usa hideDir nulo; o editor trata
+$('#uvMode').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; setUVMode(b.dataset.v); });
+function setUVMode(v) { uv.mode = v; $('#uvMode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === v)); uv.hoverEdge = -1; uv.refresh(); }
+$('#uvShow').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; uv.show = b.dataset.v; $('#uvShow').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); uv.refresh(); });
+$('#uvTex').addEventListener('change', e => { uv.showTex = e.target.checked; uv.draw(); });
+uv.onStats = st => {
+  if (!st) return;
+  const pc = v => (v * 100).toFixed(1) + '%';
+  $('#uvStats').innerHTML = `<span>Ilhas: <b>${st.islands}</b></span><span>Faces: <b>${st.faces}</b> (${st.quads} quads)</span>
+    <span>Costuras: <b>${st.seams}</b></span><span>Uso da textura: <b>${pc(st.coverage)}</b></span>
+    <span>Densidade: <b>${Math.round(st.density)} px/m</b></span><span class="${st.spread > 1.15 ? 'bad' : ''}">Variação: <b>${st.spread.toFixed(2)}×</b></span>
+    <span class="${st.inside ? '' : 'bad'}">${st.inside ? 'Tudo dentro do quadrado' : '⚠ Ilhas fora do quadrado'}</span><span class="${st.flipped ? 'bad' : ''}">${st.flipped ? `⚠ ${st.flipped} faces viradas` : 'Nenhuma face virada'}</span>
+    <span>Seleção: <b>${st.selEdges ? st.selEdges + ' arestas' : st.selFaces ? st.selFaces + ' faces' : '—'}</b></span><span>Ilhas sel.: <b>${st.selIslands}</b></span>`;
+};
+$('#uvApply').addEventListener('click', async () => {
+  if (!uv.mesh) return;
+  const base = (state.modelFile?.name.replace(/\.[^.]+$/, '').replace(/_uv$/, '') || 'modelo');
+  const file = new File([uv.mesh.toOBJ(base)], base + '_uv.obj', { type: 'text/plain' });
+  state.upAxis = 'y'; $('#segUp').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === 'y'));
+  const keep = uv.mesh;
+  await openModel(file);
+  uvSource = state.modelFile; uv.mesh = keep; uv.dirty = false; $('#uvWarn').hidden = false;
+  uv.setActive(true);
+  toast('UV aplicada: o bake agora usa a UV nova. Baixe o OBJ para pintar no Painter.', 'ok');
+});
+
 // vistas
 function setMode(m) {
   view.setMode(m);
@@ -1169,6 +1276,16 @@ pct(acl);
 
 window.addEventListener('keydown', e => {
   if (e.target.closest('input,select,textarea') && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if ($('#app').classList.contains('uvmode')) {
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); uv.undoStep(k === 'y' || e.shiftKey ? 1 : -1); return; }
+    if (e.ctrlKey || e.metaKey) { if (k === 's') { e.preventDefault(); saveProjectFile(); } return; }
+    if (document.querySelector('dialog[open]')) return;
+    const map = { '1': () => setUVMode('edge'), '2': () => setUVMode('face'), '3': () => setUVMode('island'), a: () => e.altKey ? uv.selectNone() : uv.selectAll(),
+      c: () => uv.markSeams(!e.altKey), w: () => uv.weld(), l: () => uv.selectLoop(), u: () => UV_ACTIONS.smart(), p: () => uv.packAll(), r: () => uv.rotate(e.shiftKey ? 90 : -90), f: () => { uv.frame2D(); view.frame(); }, escape: () => uv.selectNone() };
+    if (map[k] && uv.mesh) { e.preventDefault(); map[k](); }
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     const k = e.key.toLowerCase();
     if (k === 's') { e.preventDefault(); saveProjectFile(); }
@@ -1200,7 +1317,7 @@ function toast(msg, kind = '') {
 function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
-window.texbaked = { proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+window.texbaked = { uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
   baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
   idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
 renderLights();

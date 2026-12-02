@@ -19,6 +19,7 @@
       <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
       <span class="by">by CubeForge</span>
     </div>
+    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button></div>
     <div class="proj">
       <button class="projname" id="projName" title="Clique para renomear o projeto">Projeto sem nome</button>
       <span class="saved" id="projSaved"></span>
@@ -84,6 +85,8 @@
 
   <main class="view" id="view">
     <canvas id="gl"></canvas>
+    <canvas id="uv2d" hidden></canvas>
+    <div class="uvlabels" id="uvLabels" hidden><span class="l3">3D · clique para selecionar</span><span class="l2">UV · roda: zoom · botão direito: mover · arraste: caixa</span></div>
     <div class="vtop">
       <div class="tabs" id="tabs">
         <button data-v="baked" class="on" title="Como vai ficar no jogo (tecla 1)">Resultado</button>
@@ -176,6 +179,49 @@
     </section>
   </aside>
 
+
+  <aside class="panel right" id="uvPanel" hidden>
+    <section class="sec">
+      <h2><span class="num">UV</span> Editor de UV</h2>
+      <div class="uvstats" id="uvStats">Carregue um modelo.</div>
+      <div class="warnbox" id="uvWarn" hidden>A UV mudou. As texturas do Painter foram pintadas na UV antiga: baixe o OBJ novo, leve para o Painter e exporte de novo.</div>
+    </section>
+    <section class="sec">
+      <h3>Selecionar</h3>
+      <div class="seg full" id="uvMode"><button data-v="edge" class="on" title="Tecla 1">Aresta</button><button data-v="face" title="Tecla 2">Face</button><button data-v="island" title="Tecla 3">Ilha</button></div>
+      <div class="btns"><button data-uv="all" title="A">Tudo</button><button data-uv="none" title="Alt+A">Nada</button><button data-uv="loop" title="L: segue o laço de arestas pelos quads">Laço</button><button data-uv="seams" title="Seleciona todas as costuras">Costuras</button></div>
+      <p class="tip">Clique no 3D ou na UV · <kbd>Shift</kbd> soma · <kbd>Ctrl</kbd> tira · arraste na UV faz caixa · arraste ilhas selecionadas para mover. A aresta selecionada mostra em <b class="cy">azul</b> o outro lado dela.</p>
+    </section>
+    <section class="sec">
+      <h3>Costuras</h3>
+      <div class="btns"><button class="red" data-uv="cut" title="C">✂ Cortar</button><button data-uv="uncut" title="Alt+C">Tirar costura</button><button data-uv="weld" title="W: junta as duas ilhas pela aresta">Costurar (weld)</button><button data-uv="auto" title="Marca costuras pelo ângulo">Automáticas</button></div>
+    </section>
+    <section class="sec">
+      <h3>Abrir</h3>
+      <button class="bigbtn" data-uv="smart" title="U: costuras automáticas + cilindros inteiros + abrir + organizar">⚡ Abrir inteligente</button>
+      <div id="uvSmartCtl"></div>
+      <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Abrir seleção</button><button data-uv="unwrapAll">Abrir tudo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button></div>
+    </section>
+    <section class="sec">
+      <h3>Ajustar ilhas</h3>
+      <div class="btns"><button data-uv="rot90">⟳ 90°</button><button data-uv="rot-90">⟲ 90°</button><button data-uv="straight" title="Gira a ilha para a posição que ocupa menos espaço">Endireitar</button><button data-uv="flipu">Espelhar ↔</button><button data-uv="flipv">Espelhar ↕</button><button data-uv="bigger">Maior</button><button data-uv="smaller">Menor</button></div>
+    </section>
+    <section class="sec">
+      <h3>Densidade e organização</h3>
+      <div id="uvPackCtl"></div>
+      <div class="btns"><button data-uv="imp" title="Dá a importância escolhida às ilhas selecionadas">Aplicar importância</button><button data-uv="equal" title="Mesma quantidade de pixels por metro em todas as ilhas (vezes a importância)">Igualar densidade</button></div>
+      <button class="bigbtn" data-uv="pack" title="P: organiza tudo no quadrado, peças importantes maiores">▦ Organizar</button>
+    </section>
+    <section class="sec">
+      <h3>Ver</h3>
+      <div class="seg full" id="uvShow"><button data-v="islands" class="on">Ilhas</button><button data-v="checker">Xadrez</button><button data-v="stretch" title="Verde = sem distorção · vermelho = esticado · rosa = virado">Esticamento</button></div>
+      <label class="chk"><input type="checkbox" id="uvTex"><span>Textura no fundo da UV</span></label>
+    </section>
+    <section class="sec bake">
+      <button class="bakebtn" id="uvApply"><span>USAR ESTA UV</span><small>no bake</small></button>
+      <div class="btns"><button data-uv="undo" title="Ctrl+Z">Desfazer</button><button data-uv="redo" title="Ctrl+Y">Refazer</button><button data-uv="obj">Baixar OBJ</button></div>
+    </section>
+  </aside>
   <footer class="status">
     <span id="stGpu">GPU: …</span>
     <span id="stModel"></span>
@@ -197,6 +243,7 @@
   <p><b>Link com o Painter</b>: copie <code>texbaked_link.py</code> para <code>Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/</code>, recarregue os plugins no menu Python e ative <i>texbaked_link</i>. No painel <i>TexBaked Link</i>, clique em <i>Abrir o TexBaked</i>. Cada <b>Ctrl+S</b> no Painter manda as texturas (e o modelo) para cá. Se o navegador pedir para acessar dispositivos da rede local, permita: a conexão é só com o seu computador.</p>
   <p><a class="primary-link" href="plugin/texbaked_link.py" download>Baixar o plugin do Painter (texbaked_link.py)</a></p>
   <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use luz de cima (<i>Neutra AC</i>) para modelos que giram, e luz dramática só para o que fica sempre na mesma posição. Teste com <i>Luz do mapa (AC)</i>.</p>
+  <p><b>Editor de UV</b> (botão <b>UV</b> no topo): selecione arestas, faces ou ilhas no 3D ou na UV; <b>Cortar</b> marca costura, <b>Costurar</b> junta duas ilhas pela aresta, <b>Abrir inteligente</b> acha as costuras sozinho, mantém cilindros inteiros (com a costura no lado oposto ao da câmera) e organiza tudo. <b>Retificar</b> transforma um cilindro/cano em retângulo na proporção real. <b>Importância</b> deixa as peças que mais aparecem maiores na hora de organizar. <b>Esticamento</b> mostra onde a UV distorce. Depois clique em <b>Usar esta UV</b> e baixe o OBJ para pintar no Painter.</p>
   <p><b>Projetos</b>: <b>Salvar</b> baixa um arquivo <code>.texbaked</code> com tudo dentro: modelo, texturas, luz, pintura e o histórico de versões. <b>Abrir</b> (ou soltar o arquivo aqui) volta exatamente de onde parou. O navegador também guarda sozinho os últimos projetos: eles aparecem na tela inicial em "Continuar de onde parou".</p>
   <p class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> salvar · <kbd>Ctrl</kbd>+<kbd>O</kbd> abrir · <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfazer · <kbd>B</kbd> bake · <kbd>1</kbd>–<kbd>4</kbd> vistas · <kbd>P</kbd> pincel · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz</p>
   <p class="credits">HDRIs: Poly Haven (CC0). three.js (MIT). Fontes Teko e Barlow (SIL OFL).</p>
