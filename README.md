@@ -12,6 +12,12 @@ Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estát
 - **Pincel de luz** (clarear/escurecer pintando no 3D), **Comparar** (cortina PBR × resultado), **cenas de luz** salvas.
 - **Projetos .texbaked** (zip com modelo, texturas, luz, pintura, histórico de versões e desfazer), **salvamento automático** no navegador e "Continuar de onde parou"; Ctrl+S, Ctrl+O, Ctrl+Z/Ctrl+Y.
 
+## Novidades (02/12/2026)
+- **Editor de UV** (botão UV): cortar/tirar costura, costurar (weld), aresta gêmea destacada, ilhas coloridas, abertura inteligente com detecção de cilindros (costura escondida do lado oposto à câmera), retificar (cilindro → retângulo na proporção real), densidade de texel igual, importância por ilha na organização (MaxRects), laço de arestas, esticamento, triângulos → quads, exportar OBJ.
+- **Estilos de bake**: realista, pintado à mão, toon e retrô 2000s (instantâneos).
+- **High poly → low poly**: projeção com gaiola, sombra/AO calculados na geometria detalhada e normal map do high.
+- **Prévia no mapa** (botão MAPA): lê `.cgz` do AssaultCube, calcula a luz igual ao jogo (raios das luzes, ambiente, filtro mediano, overbright 2×) e coloca o modelo com a luz do lugar; visão do jogador.
+
 ## O que ele faz
 - **Sol** com sombra projetada (macia ou dura) de uma parte do modelo na outra.
 - **Céu + oclusão**: luz ambiente com cor de céu e de chão; cantos, frestas e o lado de dentro escurecem.

@@ -405,7 +405,12 @@ export class Viewport {
     R.autoClear = true;
     R.setRenderTarget(null);
     R.setClearColor(0x0b0b0b, 1);
-    if (this.mode === 'flat') {
+    if (this.mapActive && this.mapScene) {
+      R.shadowMap.enabled = false;
+      this.controls.update();
+      R.toneMapping = THREE.NoToneMapping;
+      R.render(this.mapScene, this.camera);
+    } else if (this.mode === 'flat') {
       R.shadowMap.enabled = false;
       R.render(this.flatScene, this.flatCam);
     } else {

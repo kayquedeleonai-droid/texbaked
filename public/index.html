@@ -19,7 +19,7 @@
       <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
       <span class="by">by CubeForge</span>
     </div>
-    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button></div>
+    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button><button data-v="map">MAPA</button></div>
     <div class="proj">
       <button class="projname" id="projName" title="Clique para renomear o projeto">Projeto sem nome</button>
       <span class="saved" id="projSaved"></span>
@@ -196,6 +196,30 @@
   </aside>
 
 
+
+  <aside class="panel right" id="mapPanel" hidden>
+    <section class="sec">
+      <h2><span class="num">AC</span> Prévia no mapa</h2>
+      <label class="drop" id="dropMap">
+        <input type="file" id="fileMap" accept=".cgz" hidden>
+        <span class="drop-icon" aria-hidden="true">▣</span>
+        <span class="drop-txt"><b>Solte um mapa .cgz</b><br><small>AssaultCube/packages/maps/…</small></span>
+      </label>
+      <div class="info" id="mapInfo" hidden></div>
+      <p class="tip">A luz é calculada do mesmo jeito que o AssaultCube faz (luzes do mapa, ambiente, filtro e o "overbright" de 2×). O modelo recebe a luz do lugar onde está, como no jogo.</p>
+    </section>
+    <section class="sec">
+      <h3>Modelo no mapa</h3>
+      <p class="tip">Clique no chão do mapa para colocar o modelo.</p>
+      <div id="mapCtl"></div>
+      <div class="lightspot"><span>Luz neste lugar</span><i id="mapLightSw"></i><b id="mapLightTxt">—</b></div>
+      <div class="btns"><button data-map="player" title="Câmera na altura do olho do jogador (4,5 cubos), olhando para o modelo">👁 Visão do jogador</button><button data-map="orbit">Girar em volta</button><button data-map="frame">Ver o mapa todo</button></div>
+    </section>
+    <section class="sec">
+      <h3>Ambiente</h3>
+      <div id="mapEnvCtl"></div>
+    </section>
+  </aside>
   <aside class="panel right" id="uvPanel" hidden>
     <section class="sec">
       <h2><span class="num">UV</span> Editor de UV</h2>
@@ -260,6 +284,7 @@
   <p><a class="primary-link" href="plugin/texbaked_link.py" download>Baixar o plugin do Painter (texbaked_link.py)</a></p>
   <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use luz de cima (<i>Neutra AC</i>) para modelos que giram, e luz dramática só para o que fica sempre na mesma posição. Teste com <i>Luz do mapa (AC)</i>.</p>
   <p><b>Editor de UV</b> (botão <b>UV</b> no topo): selecione arestas, faces ou ilhas no 3D ou na UV; <b>Cortar</b> marca costura, <b>Costurar</b> junta duas ilhas pela aresta, <b>Abrir inteligente</b> acha as costuras sozinho, mantém cilindros inteiros (com a costura no lado oposto ao da câmera) e organiza tudo. <b>Retificar</b> transforma um cilindro/cano em retângulo na proporção real. <b>Importância</b> deixa as peças que mais aparecem maiores na hora de organizar. <b>Esticamento</b> mostra onde a UV distorce. Depois clique em <b>Usar esta UV</b> e baixe o OBJ para pintar no Painter.</p>
+  <p><b>Prévia no mapa</b> (botão <b>MAPA</b>): abra um mapa <code>.cgz</code> do AssaultCube e clique no chão para colocar o modelo assado. A luz do mapa é calculada como no jogo e aplicada no modelo; use <b>Visão do jogador</b> para ver da altura do olho.</p>
   <p><b>Projetos</b>: <b>Salvar</b> baixa um arquivo <code>.texbaked</code> com tudo dentro: modelo, texturas, luz, pintura e o histórico de versões. <b>Abrir</b> (ou soltar o arquivo aqui) volta exatamente de onde parou. O navegador também guarda sozinho os últimos projetos: eles aparecem na tela inicial em "Continuar de onde parou".</p>
   <p class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> salvar · <kbd>Ctrl</kbd>+<kbd>O</kbd> abrir · <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfazer · <kbd>B</kbd> bake · <kbd>1</kbd>–<kbd>4</kbd> vistas · <kbd>P</kbd> pincel · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz</p>
   <p class="credits">HDRIs: Poly Haven (CC0). three.js (MIT). Fontes Teko e Barlow (SIL OFL).</p>

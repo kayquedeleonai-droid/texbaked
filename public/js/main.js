@@ -9,6 +9,7 @@ import { UVEditor, UVMesh } from './uv/editor.js';
 import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
 import { Viewport } from './viewport.js';
 import { buildProject, parseProject, recent } from './project.js';
+import { parseCGZ, calcLight, buildMapMesh, lightAtPoint, LIGHT as AC_LIGHT } from './acmap.js';
 
 const $ = s => document.querySelector(s);
 const STORE = 'texbaked:settings:v2';
@@ -1198,6 +1199,192 @@ async function renderRecent() {
 }
 renderRecent();
 
+// ---------------- prévia dentro do mapa do AssaultCube ----------------
+const mp = { map: null, light: null, mesh: null, file: null, scene: new THREE.Scene(), model: new THREE.Group(), place: null, size: 4, rot: 0, elev: 0, useLight: true, fog: 180, showLights: true, sky: '#8fa3b8' };
+mp.scene.add(mp.model);
+mp.lightDots = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 6, sizeAttenuation: false, vertexColors: true, depthTest: true }));
+mp.scene.add(mp.lightDots);
+view.mapScene = mp.scene;
+mp.scene.background = new THREE.Color(mp.sky);
+mp.scene.fog = new THREE.Fog(mp.sky, mp.fog * 0.4, mp.fog);
+async function openMap(file) {
+  setBusy(`Lendo o mapa ${file.name}…`);
+  try {
+    const t0 = performance.now();
+    const map = parseCGZ(await file.arrayBuffer());
+    const light = calcLight(map);
+    if (mp.mesh) { mp.scene.remove(mp.mesh); mp.mesh.geometry.dispose(); }
+    mp.mesh = buildMapMesh(map, light);
+    mp.mesh.material.fog = true;
+    mp.scene.add(mp.mesh);
+    Object.assign(mp, { map, light, file, place: null });
+    const pts = [], cols = [];
+    for (const e of map.ents) if (e.type === AC_LIGHT && e.attr1 > 0) {
+      const k = Math.min(map.ssize * map.ssize - 1, Math.max(0, e.y * map.ssize + e.x));
+      pts.push(e.x, Math.min(map.ceil[k] - 0.5, map.floor[k] + 5), e.y);
+      const c = new THREE.Color(e.attr3 || e.attr4 ? `rgb(${e.attr2},${e.attr3},${e.attr4})` : `rgb(${e.attr2},${e.attr2},${e.attr2})`);
+      cols.push(c.r, c.g, c.b);
+    }
+    mp.lightDots.geometry.dispose(); mp.lightDots.geometry = new THREE.BufferGeometry();
+    mp.lightDots.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    mp.lightDots.geometry.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    const nLights = pts.length / 3;
+    const info = $('#mapInfo'); info.hidden = false;
+    info.innerHTML = `<b>${esc(map.title || file.name)}</b><br>${map.ssize}×${map.ssize} cubos · ${nLights} luzes · ${map.ents.length} entidades · versão ${map.version}<br><small>luz calculada em ${(performance.now() - t0).toFixed(0)} ms</small>`;
+    // começa num lugar aberto perto de um ponto de nascimento (sem parede a 3 cubos)
+    const isOpen = (cx, cy, r) => {
+      const f = map.floor[cy * map.ssize + cx];
+      for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
+        if (x < 0 || y < 0 || x >= map.ssize || y >= map.ssize) return false;
+        const k = y * map.ssize + x;
+        if (map.type[k] === 0 || map.type[k] === 1 || Math.abs(map.floor[k] - f) > 0) return false;
+      }
+      return true;
+    };
+    let sx = map.ssize / 2, sy = map.ssize / 2, found = false;
+    for (const e of map.ents) {
+      if (e.type !== 2 || found) continue;
+      for (let r = 0; r < 14 && !found; r++) for (let dy = -r; dy <= r && !found; dy++) for (let dx = -r; dx <= r && !found; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        if (isOpen(e.x + dx, e.y + dy, 3)) { sx = e.x + dx + 0.5; sy = e.y + dy + 0.5; found = true; }
+      }
+    }
+    placeModel(sx, sy);
+    frameMap(); playerView();
+    toast(`Mapa "${map.title || file.name}" aberto. Clique no chão para mudar o modelo de lugar.`, 'ok');
+  } catch (e) { console.error(e); toast('Não consegui abrir o mapa: ' + e.message); }
+  finally { setBusy(null); }
+}
+function floorAt(x, y) {
+  const m = mp.map; if (!m) return 0;
+  const k = Math.max(0, Math.min(m.ssize - 1, Math.floor(y))) * m.ssize + Math.max(0, Math.min(m.ssize - 1, Math.floor(x)));
+  return m.floor[k];
+}
+function buildMapModel() {
+  for (const c of [...mp.model.children]) { mp.model.remove(c); c.material.dispose(); }
+  if (!state.model) return;
+  const texs = texturesForBaker();
+  state.model.sets.forEach((s, i) => {
+    const out = baker.outputs[i];
+    const mat = new THREE.MeshBasicMaterial({ map: out ? out.rt.texture : (texs[i]?.base || null), side: THREE.DoubleSide });
+    mat.fog = true;
+    mp.model.add(new THREE.Mesh(s.geometry, mat));
+  });
+  updateMapModel();
+}
+function updateMapModel() {
+  if (!state.model || !mp.place) return;
+  const b = state.model.bounds, size = b.box.getSize(new THREE.Vector3());
+  const k = mp.size / Math.max(size.x, size.y, size.z, 1e-6);
+  const [x, y] = mp.place;
+  mp.model.scale.setScalar(k);
+  mp.model.rotation.set(0, THREE.MathUtils.degToRad(mp.rot), 0);
+  // base do modelo no chão, centro no ponto clicado
+  const c = b.center;
+  mp.model.position.set(0, 0, 0);
+  mp.model.updateMatrixWorld(true);
+  const off = new THREE.Vector3(c.x, b.box.min.y, c.z).applyMatrix4(mp.model.matrixWorld);
+  mp.model.position.set(x - off.x, floorAt(x, y) + mp.elev - off.y, y - off.z);
+  const L = lightAtPoint(mp.map, mp.light, x, y);
+  const f = mp.useLight ? L : [1, 1, 1];
+  for (const m of mp.model.children) m.material.color.setRGB(f[0], f[1], f[2]);
+  $('#mapLightSw').style.background = `rgb(${Math.min(255, L[0] * 127.5) | 0},${Math.min(255, L[1] * 127.5) | 0},${Math.min(255, L[2] * 127.5) | 0})`;
+  $('#mapLightTxt').textContent = `${Math.round((L[0] + L[1] + L[2]) / 3 * 100)}% (vermelho ${Math.round(L[0] * 100)} · verde ${Math.round(L[1] * 100)} · azul ${Math.round(L[2] * 100)})`;
+}
+function placeModel(x, y) { mp.place = [x, y]; buildMapModel(); }
+function setFog(on) { mp.scene.fog.near = on ? mp.fog * 0.4 : 5000; mp.scene.fog.far = on ? mp.fog : 6000; }
+function frameMap() {
+  const m = mp.map; if (!m) return;
+  setFog(false);
+  view.controls.target.set(m.ssize / 2, 0, m.ssize / 2);
+  view.camera.position.set(m.ssize / 2 + m.ssize * 0.25, m.ssize * 0.55, m.ssize / 2 + m.ssize * 0.55);
+  view.controls.update();
+}
+function playerView() {
+  if (!mp.place) return;
+  setFog(true);
+  const [x, y] = mp.place, fl = floorAt(x, y);
+  const tgt = new THREE.Vector3(x, fl + Math.min(mp.size * 0.5, 4), y);
+  let dir = view.camera.position.clone().sub(view.controls.target); dir.y = 0;
+  if (dir.lengthSq() < 1e-6) dir.set(1, 0, 1);
+  dir.normalize();
+  const dist = Math.max(6, mp.size * 2.2);
+  // procura uma direção sem parede entre o olho e o modelo
+  const m = mp.map, clear = d => {
+    for (let t = 1; t <= dist; t += 0.5) {
+      const px = Math.floor(x + d.x * t), py = Math.floor(y + d.z * t);
+      if (px < 0 || py < 0 || px >= m.ssize || py >= m.ssize) return false;
+      const k = py * m.ssize + px;
+      if (m.type[k] === 0 || m.type[k] === 1 || m.floor[k] > fl + 3 || m.ceil[k] < fl + 5) return false;
+    }
+    return true;
+  };
+  for (let i = 0; i < 16; i++) {
+    const a = Math.atan2(dir.z, dir.x) + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 8;
+    const d = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+    if (clear(d)) { dir = d; break; }
+  }
+  const eye = tgt.clone().addScaledVector(dir, dist); eye.y = fl + 4.5;
+  view.camera.position.copy(eye); view.controls.target.copy(tgt); view.controls.update();
+}
+function orbitModel() {
+  if (!mp.place) return;
+  setFog(true);
+  const [x, y] = mp.place, fl = floorAt(x, y);
+  view.controls.target.set(x, fl + mp.size * 0.4, y);
+  view.camera.position.set(x + mp.size * 2, fl + mp.size * 1.6, y + mp.size * 2.4);
+  view.controls.update();
+}
+mount($('#mapCtl'), [
+  slider(null, 'Tamanho', 0.5, 40, 0.1, v => v.toFixed(1) + ' cubos', { get: () => mp.size, set: v => { mp.size = v; updateMapModel(); }, kind: 'view', tip: 'Maior medida do modelo, em cubos do AC (o jogador tem ~5 de altura)' }),
+  slider(null, 'Girar', 0, 360, 1, deg, { get: () => mp.rot, set: v => { mp.rot = v; updateMapModel(); }, kind: 'view' }),
+  slider(null, 'Altura', -8, 16, 0.1, v => v.toFixed(1), { get: () => mp.elev, set: v => { mp.elev = v; updateMapModel(); }, kind: 'view', tip: 'Elevação acima do chão (como o attr3 do mapmodel)' }),
+  toggle(null, 'Luz do mapa no modelo', { get: () => mp.useLight, set: v => { mp.useLight = v; updateMapModel(); }, kind: 'view', tip: 'O AC multiplica a textura do modelo pela luz do lugar' }),
+]);
+mount($('#mapEnvCtl'), [
+  slider(null, 'Névoa', 40, 600, 5, v => v + ' cubos', { get: () => mp.fog, set: v => { mp.fog = v; setFog(true); }, kind: 'view' }),
+  color(null, 'Cor do céu', { get: () => mp.sky, set: v => { mp.sky = v; mp.scene.background.set(v); mp.scene.fog.color.set(v); }, kind: 'view' }),
+  toggle(null, 'Mostrar as luzes', { get: () => mp.showLights, set: v => { mp.showLights = v; mp.lightDots.visible = v; }, kind: 'view' }),
+]);
+$('#fileMap').addEventListener('change', e => { const f = e.target.files[0]; if (f) openMap(f); e.target.value = ''; });
+{ const d = $('#dropMap');
+  d.addEventListener('dragover', ev => { ev.preventDefault(); ev.stopPropagation(); d.classList.add('over'); });
+  d.addEventListener('dragleave', () => d.classList.remove('over'));
+  d.addEventListener('drop', ev => { ev.preventDefault(); ev.stopPropagation(); d.classList.remove('over'); hideVeil(); const f = ev.dataTransfer.files[0]; if (f) openMap(f); }); }
+$('#mapPanel').addEventListener('click', e => {
+  const b = e.target.closest('[data-map]'); if (!b) return;
+  ({ player: playerView, orbit: orbitModel, frame: frameMap })[b.dataset.map]?.();
+});
+// clique no chão (sem arrastar) muda o modelo de lugar
+{
+  let down = null;
+  const rc = new THREE.Raycaster();
+  view.canvas.addEventListener('pointerdown', e => { if (view.mapActive && e.button === 0) down = [e.clientX, e.clientY]; });
+  view.canvas.addEventListener('pointerup', e => {
+    if (!view.mapActive || !down || !mp.mesh) return;
+    const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]); down = null;
+    if (moved > 4) return;
+    const r = view.canvas.getBoundingClientRect();
+    rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), view.camera);
+    const hit = rc.intersectObject(mp.mesh, false)[0];
+    if (hit && hit.face && hit.face.normal.y > 0.5) { placeModel(hit.point.x, hit.point.z); orbitModel(); }
+    else if (hit) toast('Clique no chão (superfície de cima).');
+  });
+}
+let savedCam = null;
+function enterMap(on) {
+  view.mapActive = on;
+  if (on) {
+    savedCam = { p: view.camera.position.clone(), t: view.controls.target.clone(), near: view.camera.near, far: view.camera.far };
+    view.camera.near = 0.05; view.camera.far = 3000; view.camera.updateProjectionMatrix();
+    buildMapModel();
+    if (mp.map) { if (mp.place) orbitModel(); else frameMap(); }
+  } else if (savedCam) {
+    view.camera.position.copy(savedCam.p); view.controls.target.copy(savedCam.t);
+    view.camera.near = savedCam.near; view.camera.far = savedCam.far; view.camera.updateProjectionMatrix(); view.controls.update();
+  }
+}
+
 // ---------------- editor de UV ----------------
 const uv = new UVEditor({
   view, canvas: $('#uv2d'), toast,
@@ -1223,21 +1410,27 @@ async function loadUVMesh() {
   finally { setBusy(null); }
 }
 async function setWorkspace(ws) {
+  const cur = $('#app').classList.contains('uvmode') ? 'uv' : $('#app').classList.contains('mapmode') ? 'map' : 'bake';
+  if (ws === cur) return;
+  if (ws !== 'bake' && !state.model) { toast('Carregue um modelo primeiro.'); return; }
+  if (cur === 'uv' && uv.dirty && !confirm('A UV mudou e ainda não foi usada no bake. Sair mesmo assim? (Use "Usar esta UV" para aplicar.)')) return;
   if (ws === 'uv') {
-    if (!state.model) { toast('Carregue um modelo primeiro.'); return; }
     if (!(await loadUVMesh())) return;
     if (prog.active) stopBake();
-    setPaint(false); view.selectLight(-1);
-  } else if (uv.dirty && !confirm('A UV mudou e ainda não foi usada no bake. Sair mesmo assim? (Use "Usar esta UV" para aplicar.)')) return;
-  const on = ws === 'uv';
-  $('#app').classList.toggle('uvmode', on);
-  $('#uvPanel').hidden = !on; $('#uv2d').hidden = !on; $('#uvLabels').hidden = !on;
+  }
+  if (ws !== 'bake') { setPaint(false); view.selectLight(-1); }
+  const isUV = ws === 'uv', isMap = ws === 'map';
+  $('#app').classList.toggle('uvmode', isUV);
+  $('#app').classList.toggle('mapmode', isMap);
+  $('#uvPanel').hidden = !isUV; $('#uv2d').hidden = !isUV; $('#uvLabels').hidden = !isUV;
+  $('#mapPanel').hidden = !isMap;
   $('#ws').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === ws));
-  view.gizmos.visible = !on && $('#chkGizmos').checked;
-  view.grid.visible = !on && $('#chkGrid').checked;
-  uv.setActive(on);
+  view.gizmos.visible = ws === 'bake' && $('#chkGizmos').checked;
+  view.grid.visible = ws === 'bake' && $('#chkGrid').checked;
+  uv.setActive(isUV);
+  if (cur === 'map' || isMap) enterMap(isMap);
   requestAnimationFrame(() => { view.resize(); uv.resize(); });
-  if (!on && view.mode === 'flat') view.setMode('baked');
+  if (ws === 'bake' && view.mode === 'flat') view.setMode('baked');
 }
 $('#ws').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setWorkspace(b.dataset.v); });
 
@@ -1366,7 +1559,7 @@ function toast(msg, kind = '') {
 function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
-window.texbaked = { openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+window.texbaked = { mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
   baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
   idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
 renderLights();
