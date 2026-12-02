@@ -49,6 +49,7 @@ export class Viewport {
     this.sunArrow.add(this.sunBall, this.sunLine);
     this.sunBall.renderOrder = this.sunLine.renderOrder = 10;
     this.gizmos.add(this.sunArrow);
+    this.sunArrow.visible = false; // só aparece depois que um modelo é carregado
     this.pointBalls = [0, 1, 2].map(i => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true }));
       const halo = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .12, depthWrite: false }));
