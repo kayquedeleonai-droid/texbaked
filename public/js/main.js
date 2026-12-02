@@ -23,6 +23,7 @@ const DEFAULTS = {
   material: { normalStrength: 1, normalDirectX: false, aoTex: 1, aoTexDirect: 0.6, specular: 1, emissive: 1, defaultRough: 0.6 },
   metal: { env: 'studio', useView: true, viewAzimuth: 20, viewElevation: 25, reflection: 1, contrast: 1, edges: 0.5, cavity: 0.4 },
   paint: { strength: 1 },
+  style: { mode: 'real', strength: 1, bands: 3, brush: 0.5, outline: 0.5, levels: 24, dither: true, posterize: false, shadowColor: '#5a5f8c', lightColor: '#fff1d6' },
   output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
 };
 
@@ -198,6 +199,23 @@ mount($('#ctlMetal'), [
   toggle('metal.useView', 'Câmera virtual', { ...C, tip: 'Reflexo e brilho calculados como se o jogador olhasse desta direção' }),
   slider('metal.viewAzimuth', 'Câmera: direção', -180, 180, 1, deg, { ...C, def: 20 }),
   slider('metal.viewElevation', 'Câmera: altura', -30, 85, 1, deg, { ...C, def: 25, tip: 'Altura do olhar do jogador (25° = um pouco acima)' }),
+]);
+const STYLE_DEF = {
+  real: {}, hand: { bands: 3, brush: 0.6, outline: 0.35, shadowColor: '#4f5a8f', lightColor: '#ffe9c4' },
+  toon: { bands: 3, outline: 0.7, shadowColor: '#45457a', lightColor: '#fff6e0' },
+  retro: { bands: 3, levels: 20, dither: true, shadowColor: '#4a4436', lightColor: '#fff0cf' },
+};
+mount($('#ctlStyle'), [
+  seg('style.mode', 'Estilo', [['real', 'Realista'], ['hand', 'Pintado', 'Pintado à mão: luz em faixas suaves, pinceladas e sombra colorida'], ['toon', 'Toon', 'Cel shading: faixas de luz duras e contorno'], ['retro', 'Retrô 2000s', 'Paleta limitada com pontilhado, como as texturas dos jogos antigos']],
+    { ...C, after: () => { Object.assign(S.style, STYLE_DEF[S.style.mode] || {}); syncAll(); recompose(); } }),
+  slider('style.strength', 'Força do estilo', 0, 1, 0.01, pc, { ...C, def: 1 }),
+  slider('style.bands', 'Faixas de luz', 2, 6, 1, v => v, { ...C, def: 3 }),
+  color('style.shadowColor', 'Cor da sombra', C),
+  color('style.lightColor', 'Cor da luz', C),
+  slider('style.brush', 'Pinceladas', 0, 1.5, 0.01, pc, { ...C, def: 0.5, tip: 'Só no estilo Pintado' }),
+  slider('style.outline', 'Contorno', 0, 1, 0.01, pc, { ...C, def: 0.5, tip: 'Escurece cavidades e quinas (Pintado e Toon)' }),
+  slider('style.levels', 'Cores por canal', 4, 64, 1, v => v, { ...C, def: 24, tip: 'Retrô: menos cores = mais "anos 2000"' }),
+  toggle('style.dither', 'Pontilhado', { ...C, tip: 'Retrô: pontilhado ordenado (Bayer) entre as cores' }),
 ]);
 mount($('#ctlOutput'), [
   seg('output.res', 'Resolução', [[256, '256'], [512, '512'], [1024, '1K'], [2048, '2K'], [4096, '4K']], { kind: 'final' }),

@@ -301,8 +301,29 @@ uniform float normalY, normalStrength, envSpecAmt;
 uniform float aoTexInd, aoTexDir, specAmt, emisInt, exposure, saturation, contrast, paintAmt;
 uniform int tonemap, mode, reflMode;
 uniform vec3 viewDir; uniform float useView, reflAmt, reflContrast, edgeAmt, cavityAmt, curvScale;
+uniform int style; uniform float styleAmt, bands, brush, outline, levels, dither, seed;
+uniform vec3 shadowTint, lightTint;
 layout(location=0) out vec4 o;
 float lum(vec3 c){ return dot(c, vec3(0.2126,0.7152,0.0722)); }
+float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx)*0.1031); p3 += dot(p3, p3.yzx+33.33); return fract((p3.x+p3.y)*p3.z); }
+float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
+  return mix(mix(hash12(i), hash12(i+vec2(1,0)), f.x), mix(hash12(i+vec2(0,1)), hash12(i+vec2(1,1)), f.x), f.y); }
+// pinceladas: ruído alongado em várias escalas
+float strokes(vec2 uv){
+  float a = vnoise(uv*vec2(38., 9.) + seed) * 0.5 + vnoise(uv*vec2(90., 22.) + seed*1.7) * 0.3 + vnoise(uv*vec2(7., 7.) + seed*0.3) * 0.2;
+  return a*2. - 1.;
+}
+float bayer4(vec2 p){
+  int x = int(mod(p.x, 4.)), y = int(mod(p.y, 4.));
+  int i = x + y*4;
+  int b[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
+  return (float(b[i]) + 0.5)/16. - 0.5;
+}
+// faixas de luz com borda suave (soft = largura da transição)
+float banded(float t, float n, float soft){
+  float x = t*n; float f = floor(x); float r = x - f;
+  return (f + smoothstep(0.5 - soft, 0.5 + soft, r)) / n;
+}
 // ambiente de estúdio para reflexo (cromado): caixas de luz e linha do horizonte
 vec3 studioEnv(vec3 d, float rough){
   float w = 0.02 + rough*0.5;
@@ -372,7 +393,37 @@ void main(){
   float specOcc = clamp(pow(ao*aoInd, 1.5) , 0., 1.);
   vec3 envSpec = Fr * env * specOcc * reflAmt * mix(0.6, 1.0, 1.-rough);
   vec3 light = Eind*aoInd + Edir*aoDir;
-  vec3 col = diff*light + (envSpec + F0*Sdir*aoDir)*specAmt;
+  vec3 specT = (envSpec + F0*Sdir*aoDir)*specAmt;
+  // ---- estilos ----
+  if(style > 0){
+    float L = lum(light);
+    float t = clamp(L / 1.25, 0., 1.);       // 1.25 ~ luz cheia de sol + céu
+    float ts = t;
+    if(style == 1){                            // pintado à mão
+      ts = mix(t, banded(t, bands, 0.35), 0.55);
+      ts = clamp(ts + strokes(vUv)*0.16*brush, 0., 1.);
+    } else if(style == 2){                     // toon / cel
+      ts = mix(0.22, 1.05, banded(t, bands, 0.04));
+      float sp = lum(specT);
+      specT = step(0.35, sp) * mix(vec3(1.), F0, metal) * 0.9;
+    } else if(style == 3){                     // retrô 2000s
+      ts = mix(t, banded(t, max(bands*2., 4.), 0.2), 0.35);
+    }
+    float k = ts / max(t, 1e-3);
+    vec3 styled = light * k;
+    // sombra puxa para a cor da sombra; luz para a cor do realce
+    vec3 tint = mix(shadowTint, lightTint, smoothstep(0.05, 0.85, ts));
+    styled = mix(styled, vec3(lum(styled)) * tint * 1.6, style == 3 ? 0.25 : 0.7);
+    // pintado à mão: quinas pegam luz (realce clássico de textura pintada)
+    if(style == 1) styled += lightTint * smoothstep(0.03, 0.3, curv) * 0.45 * (0.4 + ts);
+    light = mix(light, styled, styleAmt);
+    // contorno: cavidades e quinas viradas para trás ficam escuras
+    if(style == 2 || style == 1){
+      float ol = smoothstep(0.08, 0.5, -curv) * outline;
+      light *= 1. - ol * styleAmt * (style == 2 ? 0.85 : 0.5);
+    }
+  }
+  vec3 col = diff*light + specT;
   // brilho nas bordas: mais forte em metal
   col += edge * edgeAmt * mix(0.15, 1.0, metal) * mix(vec3(lum(F0)), F0, metal) * (0.5 + 0.5*lum(env + Edir));
   col *= 1. - cavity*cavityAmt*mix(0.5, 1.0, metal);
@@ -388,6 +439,14 @@ void main(){
   float l = lum(col);
   col = mix(vec3(l), col, saturation);
   col = (col-0.5)*contrast+0.5;
+  if(style == 3 || (style > 0 && levels < 255.)){
+    float lv = max(levels, 2.) - 1.;
+    vec3 c = clamp(col, 0., 1.);
+    c = pow(c, vec3(1./2.2));                 // posteriza em espaço de tela (como as texturas antigas)
+    c += bayer4(gl_FragCoord.xy) * dither / lv;
+    c = floor(c*lv + 0.5)/lv;
+    col = mix(col, pow(clamp(c,0.,1.), vec3(2.2)), styleAmt);
+  }
   o = vec4(clamp(col,0.,1.), 1.);
 }`;
 
@@ -449,7 +508,7 @@ export class Baker {
       tBase: { value: null }, tNormal: { value: null }, tRough: { value: null }, tMetal: { value: null }, tAO: { value: null }, tEmis: { value: null },
       tSH0: { value: null }, tSH1: { value: null }, tSH2: { value: null }, tVisA: { value: null }, tVisB: { value: null }, tPaint: { value: null },
       chRough: { value: new THREE.Vector4() }, chMetal: { value: new THREE.Vector4() }, chAO: { value: new THREE.Vector4(1, 0, 0, 0) },
-      hasNormal: { value: 0 }, hasEmis: { value: 0 }, hasPaint: { value: 0 }, reflMode: { value: 1 }, viewDir: { value: new THREE.Vector3(0, 0.4, 1).normalize() }, useView: { value: 1 }, reflAmt: { value: 1 }, reflContrast: { value: 1 }, edgeAmt: { value: 0.5 }, cavityAmt: { value: 0.4 }, curvScale: { value: 1 }, normalY: { value: 1 }, normalStrength: { value: 1 }, envSpecAmt: { value: 1 },
+      hasNormal: { value: 0 }, hasEmis: { value: 0 }, hasPaint: { value: 0 }, style: { value: 0 }, styleAmt: { value: 1 }, bands: { value: 3 }, brush: { value: 0.5 }, outline: { value: 0.5 }, levels: { value: 255 }, dither: { value: 1 }, seed: { value: 3.7 }, shadowTint: { value: new THREE.Color() }, lightTint: { value: new THREE.Color() }, reflMode: { value: 1 }, viewDir: { value: new THREE.Vector3(0, 0.4, 1).normalize() }, useView: { value: 1 }, reflAmt: { value: 1 }, reflContrast: { value: 1 }, edgeAmt: { value: 0.5 }, cavityAmt: { value: 0.4 }, curvScale: { value: 1 }, normalY: { value: 1 }, normalStrength: { value: 1 }, envSpecAmt: { value: 1 },
       aoTexInd: { value: 1 }, aoTexDir: { value: 0.5 }, specAmt: { value: 1 }, emisInt: { value: 1 }, paintAmt: { value: 1 },
       exposure: { value: 1 }, saturation: { value: 1 }, contrast: { value: 1 }, tonemap: { value: 1 }, mode: { value: 0 } }, uvOpts);
 
@@ -764,6 +823,16 @@ export class Baker {
     U.edgeAmt.value = M.edges ?? 0.5;
     U.cavityAmt.value = M.cavity ?? 0.4;
     U.curvScale.value = (this._composeRes || 1024) / 1024 * 4;
+    const St = S.style || {};
+    U.style.value = { real: 0, hand: 1, toon: 2, retro: 3 }[St.mode] ?? 0;
+    U.styleAmt.value = St.strength ?? 1;
+    U.bands.value = St.bands ?? 3;
+    U.brush.value = St.brush ?? 0.5;
+    U.outline.value = St.outline ?? 0.5;
+    U.levels.value = St.mode === 'retro' ? (St.levels ?? 24) : (St.posterize ? St.levels ?? 24 : 255);
+    U.dither.value = St.dither === false ? 0 : 1;
+    U.shadowTint.value.set(St.shadowColor || '#5a5f8c').convertSRGBToLinear();
+    U.lightTint.value.set(St.lightColor || '#fff1d6').convertSRGBToLinear();
     U.aoTexInd.value = S.material.aoTex; U.aoTexDir.value = S.material.aoTexDirect;
     U.specAmt.value = S.material.specular; U.emisInt.value = S.material.emissive;
     U.exposure.value = S.output.exposure; U.saturation.value = S.output.saturation ?? 1; U.contrast.value = S.output.contrast ?? 1;
