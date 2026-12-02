@@ -14,6 +14,9 @@ Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estát
 
 ## Novidades (02/12/2026)
 - **Editor de UV** (botão UV): cortar/tirar costura, costurar (weld), aresta gêmea destacada, ilhas coloridas, abertura inteligente com detecção de cilindros (costura escondida do lado oposto à câmera), retificar (cilindro → retângulo na proporção real), densidade de texel igual, importância por ilha na organização (MaxRects), laço de arestas, esticamento, triângulos → quads, exportar OBJ.
+  - **Costuras escondidas:** calcula de onde o jogador vê o modelo (no chão, na altura do olho, no alto, encostado na parede) com oclusão por raio e põe as costuras onde ninguém olha. Vista "Visível" mostra o mapa de calor.
+  - **Espelhar para economizar:** detecta simetria (X/Y/Z) e faz uma metade usar a UV da outra; as faces espelhadas seguem a líder em qualquer edição.
+  - **Detector de problemas:** fora do quadrado, sobreposição, ilha virada, dobrada, faces sem área, ilhas minúsculas, densidade desigual, margem curta, pouco uso da textura e costura bem à vista — cada um com Mostrar e Consertar, mais Consertar tudo.
 - **Estilos de bake**: realista, pintado à mão, toon e retrô 2000s (instantâneos).
 - **High poly → low poly**: projeção com gaiola, sombra/AO calculados na geometria detalhada e normal map do high.
 - **Prévia no mapa** (botão MAPA): lê `.cgz` do AssaultCube, calcula a luz igual ao jogo (raios das luzes, ambiente, filtro mediano, overbright 2×) e coloca o modelo com a luz do lugar; visão do jogador.

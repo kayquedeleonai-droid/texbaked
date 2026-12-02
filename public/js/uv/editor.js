@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { UVMesh } from './mesh.js';
 import { lscm, smartSeams, smartUnwrap, rectify, pack, equalizeDensity, texelDensity, islandBounds, islandAreas,
   minAreaRotate, rotateIsland, transformIsland, stitchEdge, faceStretch } from './unwrap.js';
+import { faceVisibility, edgeVisibility, visibilityCharts, detectSymmetry, applyMirror, clearMirror, syncFollowers, isFollowerIsland, findProblems } from './analyze.js';
 
 const GOLD = 0.61803398875;
 export function islandColor(i, l = 0.55, s = 0.55) { return new THREE.Color().setHSL((i * GOLD + 0.03) % 1, s, l); }
@@ -45,6 +46,7 @@ export class UVEditor {
     this.mesh = mesh;
     this.sel.edges.clear(); this.sel.faces.clear();
     this.undo = []; this.redo = []; this.dirty = false;
+    this.vis = null; this.sym = null;
     mesh.computeIslands();
     this.frame2D();
     this.refresh();
@@ -83,9 +85,11 @@ export class UVEditor {
     if (!this.mesh) return;
     this.push(label);
     const r = fn();
+    syncFollowers(this.mesh);
     this.changed();
     return r;
   }
+  leaders(list) { return (list || this.mesh.computeIslands()).filter(i => !isFollowerIsland(this.mesh, i)); }
   selectedIslands() {
     const m = this.mesh; m.islands || m.computeIslands();
     const ids = new Set();
@@ -107,13 +111,14 @@ export class UVEditor {
       m.rebuildFromCuts();
       const isl = m.computeIslands().filter(i => !before || i.faces.some(f => before.has(f)));
       for (const i of isl) lscm(m, i);
-      pack(m, all || !before ? m.islands : isl, this.packOpts());
+      pack(m, this.leaders(all || !before ? m.islands : isl), this.packOpts());
       this.toast(`${isl.length} ilha(s) aberta(s).`);
     });
   }
   smart(angle, hideDir) {
     this.op('Abrir inteligente', () => {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
+      clearMirror(this.mesh);
       const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts() });
       this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.`);
     });
@@ -127,7 +132,7 @@ export class UVEditor {
     this.op('Retificar', () => {
       let ok = 0, msg = '';
       for (const i of isl) { const r = rectify(this.mesh, i); if (r.ok) ok++; else msg = r.reason; }
-      if (ok) pack(this.mesh, this.mesh.computeIslands(), { ...this.packOpts(), normalize: true });
+      if (ok) pack(this.mesh, this.leaders(), { ...this.packOpts(), normalize: true });
       this.toast(ok ? `${ok} ilha(s) retificada(s) na proporção real.` : msg);
     });
   }
@@ -136,8 +141,110 @@ export class UVEditor {
     if (!edges.length) return this.toast('Selecione uma aresta de costura (vermelha) para costurar as duas ilhas.');
     this.op('Costurar (weld)', () => { for (const ei of edges) stitchEdge(this.mesh, ei); this.toast(`Costurado: ${edges.length} aresta(s).`); });
   }
-  equalize() { this.op('Igualar densidade', () => { equalizeDensity(this.mesh, this.targetIslands(), { useImportance: true }); }); }
-  packAll() { this.op('Organizar', () => { pack(this.mesh, this.mesh.computeIslands(), this.packOpts()); }); }
+  equalize() { this.op('Igualar densidade', () => { equalizeDensity(this.mesh, this.leaders(this.targetIslands()), { useImportance: true }); }); }
+  packAll() { this.op('Organizar', () => { pack(this.mesh, this.leaders(), this.packOpts()); }); }
+
+  // ---------- costuras onde ninguém vê ----------
+  computeVisibility(opts) {
+    const t0 = performance.now();
+    this.vis = faceVisibility(this.mesh, opts);
+    this.visOpts = opts;
+    return performance.now() - t0;
+  }
+  seamStats() {
+    if (!this.vis || this.vis.length !== this.mesh.faces.length) return null;
+    const m = this.mesh; let len = 0, visLen = 0, n = 0, high = 0;
+    m.edges.forEach(e => {
+      if (!e.cut || e.faces.length < 2) return;
+      const a = m.pos[e.a], b = m.pos[e.b], l = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+      const v = edgeVisibility(m, this.vis, e);
+      len += l; visLen += v * l; n++; if (v > 0.5) high++;
+    });
+    return { n, len, visLen, high, exposure: len ? visLen / len : 0 };
+  }
+  seamExposure() { return this.seamStats()?.exposure ?? null; }
+  hiddenUnwrap(angle, opts, cylinders = true) {
+    const ms = this.computeVisibility(opts);
+    const before = this.seamStats();
+    this.op('Abrir com costuras escondidas', () => {
+      const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
+      clearMirror(this.mesh);
+      const vis = this.vis;
+      const r = smartUnwrap(this.mesh, { angle, cylinders, faceSet, faceVis: vis, chart: (m, a, rest) => visibilityCharts(m, a, rest, vis), packOpts: this.packOpts() });
+      const after = this.seamStats();
+      const gain = before && before.visLen > 1e-6 && before.n ? Math.round((1 - after.visLen / before.visLen) * 100) : null;
+      this.toast(`Costuras escondidas: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` ${gain >= 0 ? gain + '% menos' : -gain + '% mais'} costura à vista que antes.` : ''} (visibilidade em ${Math.round(ms)} ms)`);
+    });
+  }
+
+  // ---------- espelhar para economizar ----------
+  detectMirror() {
+    this.sym = detectSymmetry(this.mesh);
+    return this.sym;
+  }
+  mirror(side = 1) {
+    const sym = this.sym || this.detectMirror();
+    if (!sym || sym.score < 0.6) return this.toast(`Não achei simetria suficiente (melhor eixo: ${sym ? Math.round(sym.score * 100) : 0}% dos vértices).`);
+    this.op('Espelhar UV', () => {
+      const r = applyMirror(this.mesh, sym, side);
+      const isl = this.mesh.computeIslands();
+      // a metade que manda é reaberta só se a UV estiver ruim (sobreposta); senão só reorganiza
+      pack(this.mesh, this.leaders(isl), this.packOpts());
+      syncFollowers(this.mesh);
+      const ax = 'XYZ'[sym.axis];
+      this.toast(`Espelhado no eixo ${ax}: ${r.followers} faces usam a UV da outra metade${r.crossing ? ` (${r.crossing} faces cruzam o meio e ficaram normais)` : ''}. Detalhes assimétricos (texto, número) vão aparecer espelhados.`);
+    });
+  }
+  unmirror() {
+    if (!this.mesh.follow?.size) return this.toast('Nada espelhado.');
+    this.op('Desfazer espelho', () => {
+      const fol = this.mesh.computeIslands().filter(i => isFollowerIsland(this.mesh, i));
+      clearMirror(this.mesh);
+      for (const i of fol) lscm(this.mesh, i);
+      pack(this.mesh, this.mesh.computeIslands(), this.packOpts());
+    });
+  }
+
+  // ---------- problemas ----------
+  checkProblems() {
+    if (!this.mesh) return [];
+    this.problems = findProblems(this.mesh, { texSize: this.getTexSize(), marginPx: this.marginPx ?? 4, vis: this.vis });
+    this.onProblems?.(this.problems);
+    return this.problems;
+  }
+  showProblem(p) {
+    this.sel.edges.clear(); this.sel.faces.clear();
+    if (p.edges) { this.mode = 'edge'; p.edges.forEach(e => this.sel.edges.add(e)); }
+    else { this.mode = 'face'; for (const i of p.islands || []) i.faces.forEach(f => this.sel.faces.add(f)); for (const f of p.faces || []) this.sel.faces.add(f); }
+    this.onModeChange?.(this.mode);
+    this.refresh(); this.onChange?.();
+  }
+  fixProblem(p) {
+    const m = this.mesh;
+    const label = { pack: 'Organizar', flip: 'Desvirar', unwrap: 'Reabrir', equalize: 'Igualar e organizar', hide: 'Esconder costuras' }[p.fix];
+    if (p.fix === 'hide') return this.hiddenUnwrap(this.lastAngle || 66, this.visOpts || { placement: 'floor' });
+    this.op(label, () => {
+      if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
+      if (p.fix === 'unwrap') for (const i of p.islands) lscm(m, i);
+      if (p.fix === 'equalize') equalizeDensity(m, this.leaders(), { useImportance: true });
+      if (p.fix !== 'flip' || true) pack(m, this.leaders(), this.packOpts());
+    });
+  }
+  fixAll() {
+    const ps = this.checkProblems().filter(p => p.fix !== 'hide');
+    if (!ps.length) return this.toast('Nenhum problema para consertar.');
+    this.op('Consertar tudo', () => {
+      const m = this.mesh;
+      for (const p of ps) {
+        if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
+        if (p.fix === 'unwrap') for (const i of p.islands) lscm(m, i);
+      }
+      equalizeDensity(m, this.leaders(), { useImportance: true });
+      pack(m, this.leaders(), this.packOpts());
+    });
+    const left = this.checkProblems().filter(p => p.sev === 'erro').length;
+    this.toast(left ? `Sobrou ${left} problema(s) que precisam de você.` : `Consertado: ${ps.length} tipo(s) de problema.`);
+  }
   rotate(deg) { this.op('Girar', () => { for (const i of this.targetIslands()) rotateIsland(this.mesh, i, deg * Math.PI / 180); }); }
   straighten() { this.op('Endireitar', () => { for (const i of this.targetIslands()) minAreaRotate(this.mesh, i, false); }); }
   flip(axis) {
@@ -197,7 +304,11 @@ export class UVEditor {
     m.faces.forEach((f, fi) => {
       let c;
       if (stretch) { const s = stretch.get(fi) ?? 0; c = s > 1.5 ? new THREE.Color(0xff00ff) : new THREE.Color().setHSL((1 - s) * 0.33, 0.9, 0.5); }
-      else c = islandColor(m.faceIsland[fi], this.show === 'checker' ? 0.82 : 0.55, this.show === 'checker' ? 0.35 : 0.55);
+      else if (this.show === 'visibility' && this.vis) { const v = this.vis[fi]; c = new THREE.Color().setHSL(0.66 - v * 0.66, 0.85, 0.25 + v * 0.3); }
+      else {
+        const fl = m.follow?.get(fi);
+        c = islandColor(m.faceIsland[fl ? fl.leader : fi], this.show === 'checker' ? 0.82 : (fl ? 0.32 : 0.55), this.show === 'checker' ? 0.35 : 0.55);
+      }
       for (let i = 1; i + 1 < f.v.length; i++) {
         for (const k of [0, i, i + 1]) { pos.push(...m.pos[f.v[k]]); col.push(c.r, c.g, c.b); uv.push(...m.uv[f.t[k]]); }
         triFace.push(fi);
@@ -221,6 +332,7 @@ export class UVEditor {
     this.selFaces3d.geometry.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
     this.draw();
     this.onStats?.(this.stats());
+    clearTimeout(this._probT); this._probT = setTimeout(() => this.checkProblems(), 250);
   }
 
   stats() {
@@ -228,12 +340,13 @@ export class UVEditor {
     const ts = this.getTexSize();
     let cov = 0, a3t = 0;
     const dens = [];
-    for (const isl of m.islands) { const { a3, a2 } = islandAreas(m, isl); cov += a2; a3t += a3; dens.push(texelDensity(m, isl, ts) / (isl.importance || 1)); }
+    for (const isl of m.islands) { if (isFollowerIsland(m, isl)) continue; const { a3, a2 } = islandAreas(m, isl); cov += a2; a3t += a3; dens.push(texelDensity(m, isl, ts) / (isl.importance || 1)); }
     const inside = m.islands.every(i => { const b = islandBounds(m, i); return b.x0 >= -1e-4 && b.y0 >= -1e-4 && b.x1 <= 1.0001 && b.y1 <= 1.0001; });
     const avg = a3t > 0 ? ts * Math.sqrt(cov / a3t) : 0;
     const spread = dens.length ? (Math.max(...dens) / Math.max(Math.min(...dens), 1e-9)) : 1;
-    let flipped = 0; m.faces.forEach((_, i) => { if (m.faceAreaUV(i) < 0) flipped++; });
-    return { islands: m.islands.length, faces: m.faces.length, quads: m.faces.filter(f => f.v.length === 4).length, seams: m.edges.filter(e => e.cut).length,
+    let flipped = 0; m.faces.forEach((_, i) => { if (!m.follow?.has(i) && m.faceAreaUV(i) < 0) flipped++; });
+    const followers = m.follow?.size || 0;
+    return { followers, seamVis: this.seamStats(), islands: m.islands.length, faces: m.faces.length, quads: m.faces.filter(f => f.v.length === 4).length, seams: m.edges.filter(e => e.cut).length,
       coverage: cov, density: avg, spread, inside, flipped, selIslands: this.selectedIslands().length, selEdges: this.sel.edges.size, selFaces: this.sel.faces.size };
   }
 
@@ -272,6 +385,7 @@ export class UVEditor {
     // faces
     const stretch = this.show === 'stretch' ? new Map(m.islands.flatMap(i => [...faceStretch(m, i)])) : null;
     m.faces.forEach((f, fi) => {
+      if (m.follow?.has(fi)) return; // espelho: ocupa o mesmo lugar da metade que manda
       g.beginPath();
       f.t.forEach((t, k) => { const [x, y] = this.toScreen(U[t][0], U[t][1]); k ? g.lineTo(x, y) : g.moveTo(x, y); });
       g.closePath();
@@ -316,6 +430,16 @@ export class UVEditor {
     };
     if (this.hoverEdge >= 0 && !this.sel.edges.has(this.hoverEdge)) drawEdgeSet([this.hoverEdge], 'rgba(255,225,77,0.55)', 2);
     drawEdgeSet(this.sel.edges, '#ffe14d', 2.6);
+    // ilhas espelhadas: selo "espelho" em cima da metade que manda
+    if (m.follow?.size) {
+      const done = new Set();
+      g.font = '600 11px "Barlow Semi Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      for (const [, { leader }] of m.follow) {
+        const li = m.faceIsland[leader]; if (done.has(li)) continue; done.add(li);
+        const b = islandBounds(m, m.islands[li]); const [x, y] = this.toScreen((b.x0 + b.x1) / 2, b.y1);
+        g.fillStyle = 'rgba(46,230,255,0.85)'; g.fillRect(x - 20, y - 2, 40, 14); g.fillStyle = '#001'; g.fillText('×2 ESPELHO', x, y + 5);
+      }
+    }
     // importância (número em cima das ilhas que não são 1x)
     g.font = '600 12px "Barlow Semi Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const isl of m.islands) {

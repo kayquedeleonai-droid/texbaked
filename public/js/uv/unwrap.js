@@ -386,7 +386,7 @@ export function faceStretch(mesh, island) {
 // 1) acha cilindros (canos, barris, cabos): regiões lisas cujas normais giram em volta de um eixo
 // 2) cada cilindro vira UMA ilha com UMA costura no lado escondido (oposto à câmera)
 // 3) o resto é dividido por ângulo; tudo é aberto (cilindro de quads = retificado) e organizado
-export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 0, -1], faceSet = null, packOpts = {} } = {}) {
+export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 0, -1], faceSet = null, packOpts = {}, faceVis = null, chart = null } = {}) {
   const inSet = faceSet ? new Set(faceSet) : null;
   const normals = mesh.faces.map((_, i) => mesh.faceNormal(i));
   const dihedralOK = (e, maxDeg) => {
@@ -431,7 +431,7 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   }
   // costuras do resto por ângulo
   const rest = mesh.faces.map((_, i) => i).filter(i => cylFace[i] < 0 && (!inSet || inSet.has(i)));
-  smartSeams(mesh, angle, rest);
+  if (chart) chart(mesh, angle, rest); else smartSeams(mesh, angle, rest);
   // cilindros: corta em volta deles (fronteira) e uma linha no lado escondido
   for (const c of cyl) {
     const set = new Set(c.faces);
@@ -454,9 +454,24 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
       const mid = [(A[0] + B[0]) / 2 - ctr[0], (A[1] + B[1]) / 2 - ctr[1], (A[2] + B[2]) / 2 - ctr[2]];
       const a = Math.atan2(dot3(mid, c.v0), dot3(mid, c.u0));
       let da = Math.abs(a - hideAng); if (da > Math.PI) da = 2 * Math.PI - da;
-      cand.push([da, ei]);
+      cand.push([da, ei, a]);
     }
     if (!cand.length) continue;
+    if (faceVis) {
+      // escolhe a coluna de arestas que o jogador menos vê (soma da visibilidade das faces vizinhas)
+      const cols = new Map();
+      for (const [, ei, a] of cand) {
+        const k = Math.round(a * 1000);
+        let best = null; for (const kk of cols.keys()) if (Math.abs(kk - k) < 30) { best = kk; break; }
+        const key = best ?? k;
+        if (!cols.has(key)) cols.set(key, { edges: [], cost: 0 });
+        const col = cols.get(key), e = mesh.edges[ei];
+        col.edges.push(ei); col.cost += Math.max(...e.faces.map(([g]) => faceVis[g]));
+      }
+      let bestCol = null; for (const col of cols.values()) if (!bestCol || col.cost / col.edges.length < bestCol.cost / bestCol.edges.length) bestCol = col;
+      for (const ei of bestCol.edges) mesh.edges[ei].cut = true;
+      continue;
+    }
     const best = Math.min(...cand.map(x => x[0]));
     const tol = best + 1e-3 + (2 * Math.PI / Math.max(8, c.faces.length)) * 0.5;
     // uma "coluna" de arestas: as mais próximas do ângulo escondido

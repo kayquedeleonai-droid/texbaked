@@ -1393,7 +1393,7 @@ const uv = new UVEditor({
   onChange: () => { $('#uvWarn').hidden = !uv.dirty; },
 });
 let uvSource = null;
-const uvState = { angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true };
+const uvState = { angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false };
 async function loadUVMesh() {
   const f = state.modelFile; if (!f) return false;
   if (uvSource === f && uv.mesh) return true;
@@ -1440,6 +1440,15 @@ const uvRows = [
   toggle(null, 'Cilindros inteiros', { get: () => uvState.cylinders, set: v => uvState.cylinders = v, kind: 'view', tip: 'Acha canos e barris e abre como um retângulo só, com a costura escondida' }),
 ];
 uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
+[
+  seg(null, 'O modelo fica', [['floor', 'No chão'], ['eye', 'Na altura do olho'], ['high', 'No alto']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'De onde o jogador costuma olhar para ele' }),
+  toggle(null, 'Encostado na parede', { get: () => uvState.wall, set: v => { uvState.wall = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'Só a frente aparece. A frente é o lado para onde a câmera do 3D está olhando agora.' }),
+].forEach(r => $('#uvHideCtl').appendChild(r));
+function visOpts() {
+  let front = null;
+  if (uvState.wall) { const d = view.camera.position.clone().sub(view.controls.target); front = [d.x, 0, d.z]; }
+  return { placement: uvState.placement, front };
+}
 const packRows = [
   slider(null, 'Importância', 0.25, 4, 0.25, v => v + '×', { get: () => uvState.importance, set: v => uvState.importance = v, kind: 'view', tip: 'Peças que mais aparecem: 2× = o dobro de pixels por metro' }),
   slider(null, 'Margem', 0, 32, 1, px, { get: () => uvState.margin, set: v => { uvState.margin = v; uv.marginPx = v; }, kind: 'view', tip: 'Espaço entre as ilhas, em pixels da textura' }),
@@ -1457,6 +1466,12 @@ const UV_ACTIONS = {
   all: () => uv.selectAll(), none: () => uv.selectNone(), loop: () => uv.selectLoop(), seams: () => uv.selectSeams(),
   cut: () => uv.markSeams(true), uncut: () => uv.markSeams(false), weld: () => uv.weld(), auto: () => uv.autoSeams(uvState.angle),
   smart: () => uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null) ,
+  hidden: () => { uv.lastAngle = uvState.angle; setBusy('Calculando o que o jogador vê…'); setTimeout(() => { try { uv.hiddenUnwrap(uvState.angle, visOpts(), uvState.cylinders); } finally { setBusy(null); } }, 30); },
+  fixall: () => uv.fixAll(),
+  symfind: () => showSym(uv.detectMirror()),
+  mirror: () => { uv.sym || showSym(uv.detectMirror()); uv.mirror(1); },
+  mirror2: () => { uv.sym || showSym(uv.detectMirror()); uv.mirror(-1); },
+  unmirror: () => uv.unmirror(),
   unwrap: () => uv.unwrap(false), unwrapAll: () => uv.unwrap(true), rectify: () => uv.rectifySel(), quads: () => uv.trisToQuads(),
   'rot90': () => uv.rotate(-90), 'rot-90': () => uv.rotate(90), straight: () => uv.straighten(), flipu: () => uv.flip('u'), flipv: () => uv.flip('v'),
   bigger: () => uv.scaleSel(1.1), smaller: () => uv.scaleSel(1 / 1.1),
@@ -1476,6 +1491,28 @@ $('#uvMode').addEventListener('click', e => { const b = e.target.closest('button
 function setUVMode(v) { uv.mode = v; $('#uvMode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === v)); uv.hoverEdge = -1; uv.refresh(); }
 $('#uvShow').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; uv.show = b.dataset.v; $('#uvShow').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); uv.refresh(); });
 $('#uvTex').addEventListener('change', e => { uv.showTex = e.target.checked; uv.draw(); });
+function showSym(s) {
+  const el = $('#uvSym'); el.hidden = false;
+  if (!s) { el.textContent = 'Sem malha.'; return; }
+  const ok = s.score >= 0.6;
+  el.innerHTML = `${ok ? '✓' : '✗'} Simetria no eixo <b>${'XYZ'[s.axis]}</b>: <b>${Math.round(s.score * 100)}%</b> dos vértices têm par.${ok ? '' : '<span class="warn">Pouca simetria: espelhar não compensa.</span>'}`;
+  return s;
+}
+uv.onModeChange = v => setUVMode(v);
+uv.onProblems = list => {
+  const box = $('#uvProblems'); box.innerHTML = '';
+  const errs = list.filter(p => p.sev === 'erro').length;
+  const pc = $('#uvProbCount'); pc.textContent = list.length ? `${list.length} (${errs} erro${errs === 1 ? '' : 's'})` : 'tudo certo'; pc.className = 'pcount ' + (errs ? 'bad' : list.length ? '' : 'ok');
+  if (!list.length) { box.innerHTML = '<div class="prob ok"><b>✓ Nenhum problema</b><small>Nada fora do quadrado, sobreposto, virado, dobrado ou minúsculo.</small></div>'; return; }
+  for (const p of list) {
+    const d = document.createElement('div'); d.className = 'prob ' + p.sev;
+    const n = p.edges ? p.edges.length + ' arestas' : p.islands?.length ? p.islands.length + ' ilha(s)' : '';
+    d.innerHTML = `<b>${p.sev === 'erro' ? '⛔' : '⚠'} ${esc(p.title)}${n ? ` · ${n}` : ''}</b><small>${esc(p.desc)}</small><div class="pb">${(p.islands?.length || p.edges || p.faces) ? '<button class="show">Mostrar</button>' : ''}<button class="fix">Consertar</button></div>`;
+    d.querySelector('.show')?.addEventListener('click', () => uv.showProblem(p));
+    d.querySelector('.fix').addEventListener('click', () => { if (p.fix === 'hide') UV_ACTIONS.hidden(); else uv.fixProblem(p); });
+    box.appendChild(d);
+  }
+};
 uv.onStats = st => {
   if (!st) return;
   const pc = v => (v * 100).toFixed(1) + '%';
@@ -1483,7 +1520,8 @@ uv.onStats = st => {
     <span>Costuras: <b>${st.seams}</b></span><span>Uso da textura: <b>${pc(st.coverage)}</b></span>
     <span>Densidade: <b>${Math.round(st.density)} px/m</b></span><span class="${st.spread > 1.15 ? 'bad' : ''}">Variação: <b>${st.spread.toFixed(2)}×</b></span>
     <span class="${st.inside ? '' : 'bad'}">${st.inside ? 'Tudo dentro do quadrado' : '⚠ Ilhas fora do quadrado'}</span><span class="${st.flipped ? 'bad' : ''}">${st.flipped ? `⚠ ${st.flipped} faces viradas` : 'Nenhuma face virada'}</span>
-    <span>Seleção: <b>${st.selEdges ? st.selEdges + ' arestas' : st.selFaces ? st.selFaces + ' faces' : '—'}</b></span><span>Ilhas sel.: <b>${st.selIslands}</b></span>`;
+    <span>Seleção: <b>${st.selEdges ? st.selEdges + ' arestas' : st.selFaces ? st.selFaces + ' faces' : '—'}</b></span><span>Ilhas sel.: <b>${st.selIslands}</b></span>
+    ${st.followers ? `<span>Espelhadas: <b>${st.followers} faces</b></span>` : ''}${st.seamVis ? `<span title="Comprimento de costura ponderado por quanto o jogador vê (menor = melhor)">Costura à vista: <b>${st.seamVis.visLen.toFixed(1)}</b> de ${st.seamVis.len.toFixed(1)}</span><span class="${st.seamVis.high ? 'bad' : ''}">Bem à vista: <b>${st.seamVis.high} arestas</b></span>` : ''}`;
 };
 $('#uvApply').addEventListener('click', async () => {
   if (!uv.mesh) return;

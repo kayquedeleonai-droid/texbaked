@@ -239,8 +239,21 @@
     <section class="sec">
       <h3>Abrir</h3>
       <button class="bigbtn" data-uv="smart" title="U: costuras automáticas + cilindros inteiros + abrir + organizar">⚡ Abrir inteligente</button>
+      <button class="bigbtn hide" data-uv="hidden" title="Calcula o que o jogador vê e põe as costuras onde ele não olha">🙈 Abrir com costuras escondidas</button>
       <div id="uvSmartCtl"></div>
+      <div id="uvHideCtl"></div>
       <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Abrir seleção</button><button data-uv="unwrapAll">Abrir tudo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button></div>
+    </section>
+    <section class="sec">
+      <h3>Problemas <span class="pcount" id="uvProbCount"></span></h3>
+      <div id="uvProblems" class="problems"><div class="empty-pt">Nada encontrado.</div></div>
+      <button class="bigbtn" data-uv="fixall" title="Conserta tudo o que dá para consertar sozinho">🛠 Consertar tudo</button>
+    </section>
+    <section class="sec">
+      <h3>Espelhar para economizar</h3>
+      <p class="tip">Acha a simetria do modelo e faz uma metade usar a UV da outra: o dobro de pixels no mesmo espaço.</p>
+      <div class="info" id="uvSym" hidden></div>
+      <div class="btns"><button data-uv="symfind">Detectar simetria</button><button class="red" data-uv="mirror" title="O lado negativo do eixo copia o positivo">⇋ Espelhar</button><button data-uv="mirror2" title="Usa o outro lado como o que manda">Usar o outro lado</button><button data-uv="unmirror">Desfazer espelho</button></div>
     </section>
     <section class="sec">
       <h3>Ajustar ilhas</h3>
@@ -254,7 +267,7 @@
     </section>
     <section class="sec">
       <h3>Ver</h3>
-      <div class="seg full" id="uvShow"><button data-v="islands" class="on">Ilhas</button><button data-v="checker">Xadrez</button><button data-v="stretch" title="Verde = sem distorção · vermelho = esticado · rosa = virado">Esticamento</button></div>
+      <div class="seg full" id="uvShow"><button data-v="islands" class="on">Ilhas</button><button data-v="checker">Xadrez</button><button data-v="stretch" title="Verde = sem distorção · vermelho = esticado · rosa = virado">Esticar</button><button data-v="visibility" title="Quanto o jogador vê cada parte: azul = escondido · vermelho = sempre à vista">Visível</button></div>
       <label class="chk"><input type="checkbox" id="uvTex"><span>Textura no fundo da UV</span></label>
     </section>
     <section class="sec bake">

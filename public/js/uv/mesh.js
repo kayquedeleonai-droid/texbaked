@@ -280,8 +280,8 @@ export class UVMesh {
     const l = Math.hypot(nx, ny, nz) || 1; return [nx / l, ny / l, nz / l];
   }
 
-  snapshot() { return { uv: this.uv.map(p => p.slice()), t: this.faces.map(f => f.t.slice()), cut: this.edges.map(e => e.cut), imp: this.importance.slice() }; }
-  restore(s) { this.uv = s.uv.map(p => p.slice()); this.faces.forEach((f, i) => { f.t = s.t[i].slice(); }); this.edges.forEach((e, i) => { e.cut = s.cut[i]; }); this.importance = s.imp.slice(); }
+  snapshot() { return { uv: this.uv.map(p => p.slice()), t: this.faces.map(f => f.t.slice()), cut: this.edges.map(e => e.cut), imp: this.importance.slice(), follow: [...(this.follow || new Map())].map(([k, v]) => [k, { leader: v.leader, corners: v.corners.slice() }]) }; }
+  restore(s) { this.uv = s.uv.map(p => p.slice()); this.faces.forEach((f, i) => { f.t = s.t[i].slice(); }); this.edges.forEach((e, i) => { e.cut = s.cut[i]; }); this.importance = s.imp.slice(); this.follow = new Map(s.follow || []); }
 
   // ---------- saída ----------
   // objeto do three com materiais por nome (vai para o buildModel do TexBaked)
