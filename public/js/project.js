@@ -19,6 +19,7 @@ export async function buildProject(p) {
   const add = (path, bytes, compress) => { files[path] = [bytes, { level: compress ? 6 : 0 }]; };
   const json = { format: PROJECT_FORMAT, version: PROJECT_VERSION, app: 'TexBaked 2', ...p.meta };
   if (p.model) { json.model = 'model/' + p.model.name; add(json.model, new Uint8Array(await p.model.arrayBuffer()), !IMG.test(p.model.name)); }
+  if (p.high) { json.high = 'high/' + p.high.name; add(json.high, new Uint8Array(await p.high.arrayBuffer()), true); }
   json.textures = [];
   for (const t of p.textures) {
     const path = `textures/${t.file.name}`;

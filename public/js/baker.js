@@ -12,7 +12,7 @@
 // As passadas são somadas em média móvel (fica mais limpo com o tempo) e um
 // filtro à-trous guiado pela geometria tira o ruído na exibição.
 import * as THREE from 'three';
-import { buildBVH, BVH_GLSL } from './bvh.js';
+import { buildBVH, BVH_GLSL, BVH_GLSL_HIGH } from './bvh.js';
 
 export const MAX_LIGHTS = 6;
 export const QUALITY = {
@@ -23,6 +23,8 @@ export const QUALITY = {
 };
 
 const HEAD = `precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n#define PI 3.14159265359\n`;
+
+const HL_U = `uniform int hlOn; uniform float hlCage;\n`;
 
 const RAND = `
 uint pcg(uint v){ uint s = v*747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
@@ -127,14 +129,41 @@ void main(){
   o0 = vec4(vPos, 1.); o1 = vec4(normalize(vN), fp);
 }`;
 
+const PROJ_FS = HEAD + BVH_GLSL + BVH_GLSL_HIGH + HL_U + `
+in vec2 vUv;
+uniform sampler2D gPos, gNrm;
+layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
+vec3 highNormal(Hit h, vec3 ref){
+  vec3 n0 = texelFetch(tTrisH, tx(h.tri*9+6), 0).xyz, n1 = texelFetch(tTrisH, tx(h.tri*9+7), 0).xyz, n2 = texelFetch(tTrisH, tx(h.tri*9+8), 0).xyz;
+  vec3 n = normalize(n0*(1.-h.bc.x-h.bc.y) + n1*h.bc.x + n2*h.bc.y);
+  return dot(n, ref) < 0. ? -n : n;
+}
+void main(){
+  vec4 p = texture(gPos, vUv), nn = texture(gNrm, vUv);
+  o0 = p; o1 = nn;
+  if(p.a <= 0.) return;
+  vec3 N = normalize(nn.xyz);
+  Hit h = traceClosestH(p.xyz + N*hlCage, -N, hlCage*2.);
+  if(h.tri >= 0){ o0 = vec4(p.xyz + N*hlCage - N*h.t, 1.); o1 = vec4(highNormal(h, N), nn.w); }
+}`;
 const QUAD_VS = HEAD + `
 in vec3 position; out vec2 vUv;
 void main(){ vUv = position.xy*0.5+0.5; gl_Position = vec4(position.xy,0.,1.); }`;
 
-const INDIRECT_FS = HEAD + RAND + BVH_GLSL + SKY + `
+const INDIRECT_FS = HEAD + RAND + BVH_GLSL + BVH_GLSL_HIGH + SKY + HL_U + `
 in vec2 vUv;
 uniform sampler2D gPos, gNrm, tRad; uniform vec2 radGrid; uniform float frame, giAmt, sceneR;
 layout(location=0) out vec4 o0; layout(location=1) out vec4 o1; layout(location=2) out vec4 o2;
+vec3 radAt(Hit h, vec3 d){
+  vec3 tn = texelFetch(tTris, tx(h.tri*9+5), 0).xyz;
+  if(dot(tn, d) > 0.) return vec3(0.);   // bateu por trás: dentro da geometria
+  vec4 a = texelFetch(tTris, tx(h.tri*9+3), 0), b = texelFetch(tTris, tx(h.tri*9+4), 0);
+  vec2 huv = a.xy + (a.zw - a.xy)*h.bc.x + (b.xy - a.xy)*h.bc.y;
+  float set = texelFetch(tTris, tx(h.tri*9), 0).w;
+  vec2 tile = vec2(mod(set, radGrid.x), floor(set/radGrid.x));
+  vec2 hl = clamp(huv - floor(huv), 0.001, 0.999);
+  return texture(tRad, (tile + hl)/radGrid).rgb * giAmt;
+}
 void main(){
   vec4 p = texture(gPos, vUv);
   if(p.a <= 0.){ o0 = o1 = o2 = vec4(0.); return; }
@@ -142,32 +171,32 @@ void main(){
   uint seed = pcg(uint(gl_FragCoord.x) + pcg(uint(gl_FragCoord.y) + pcg(uint(frame)*7919u)));
   vec3 O = p.xyz + N*(sceneR*2e-4 + nn.w*0.5);
   vec3 d = hemiUniform(N, rnd(seed), rnd(seed));
-  Hit h = traceClosest(O, d, 1e30);
   vec3 L;
-  if(h.tri < 0) L = skyL(d, 0.);
-  else {
-    vec3 tn = texelFetch(tTris, tx(h.tri*6+5), 0).xyz;
-    if(dot(tn, d) > 0.) L = vec3(0.);   // bateu por trás: dentro da geometria
+  if(hlOn == 1){
+    // oclusão pelo high; a cor vem da superfície low perto de onde bateu
+    Hit hh = traceClosestH(O, d, 1e30);
+    if(hh.tri < 0) L = skyL(d, 0.);
     else {
-      vec4 a = texelFetch(tTris, tx(h.tri*6+3), 0), b = texelFetch(tTris, tx(h.tri*6+4), 0);
-      vec2 huv = a.xy + (a.zw - a.xy)*h.bc.x + (b.xy - a.xy)*h.bc.y;
-      float set = texelFetch(tTris, tx(h.tri*6), 0).w;
-      vec2 tile = vec2(mod(set, radGrid.x), floor(set/radGrid.x));
-      vec2 hl = clamp(huv - floor(huv), 0.001, 0.999);
-      L = texture(tRad, (tile + hl)/radGrid).rgb * giAmt;
+      vec3 Ph = O + d*hh.t;
+      Hit hl = traceClosest(Ph - d*hlCage*2., d, hlCage*4.);
+      L = hl.tri < 0 ? vec3(0.) : radAt(hl, d);
     }
+  } else {
+    Hit h = traceClosest(O, d, 1e30);
+    L = h.tri < 0 ? skyL(d, 0.) : radAt(h, d);
   }
   vec3 a0 = L*1.7724539, a1 = L*3.0699801;
   o0 = vec4(a0.r, a1.r*d); o1 = vec4(a0.g, a1.g*d); o2 = vec4(a0.b, a1.b*d);
 }`;
 
-const DIRECT_FS = HEAD + RAND + BVH_GLSL + `
+const DIRECT_FS = HEAD + RAND + BVH_GLSL + BVH_GLSL_HIGH + HL_U + `
 in vec2 vUv;
 uniform sampler2D gPos, gNrm; uniform float frame, sceneR, aoDist;
 uniform vec3 sunDir; uniform float sunAngle, sunOn;
 uniform int nLights;
 uniform vec4 lPos[${MAX_LIGHTS}], lCol[${MAX_LIGHTS}], lDir[${MAX_LIGHTS}], lU[${MAX_LIGHTS}], lV[${MAX_LIGHTS}];
 layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
+bool occ(vec3 o, vec3 d, float t){ return hlOn == 1 ? traceAnyH(o, d, t) : traceAny(o, d, t); }
 void main(){
   vec4 p = texture(gPos, vUv);
   if(p.a <= 0.){ o0 = o1 = vec4(0.); return; }
@@ -176,14 +205,14 @@ void main(){
   vec3 O = p.xyz + N*(sceneR*2e-4 + nn.w*0.5);
   // oclusão
   vec3 d = hemiCos(N, rnd(seed), rnd(seed));
-  float ao = traceAny(O, d, aoDist) ? 0. : 1.;
+  float ao = occ(O, d, aoDist) ? 0. : 1.;
   // sol
   float sun = 0.;
   if(sunOn > 0.5){
     vec3 t, b; basis(sunDir, t, b);
     float r = sqrt(rnd(seed))*tan(sunAngle), ph = 2.*PI*rnd(seed);
     vec3 sd = normalize(sunDir + (t*cos(ph) + b*sin(ph))*r);
-    if(dot(N, sd) > 0.) sun = traceAny(O, sd, 1e30) ? 0. : 1.;
+    if(dot(N, sd) > 0.) sun = occ(O, sd, 1e30) ? 0. : 1.;
   }
   float v[${MAX_LIGHTS}];
   for(int i=0;i<${MAX_LIGHTS};i++){
@@ -195,7 +224,7 @@ void main(){
     else q = lPos[i].xyz + lU[i].xyz*(rnd(seed)*2.-1.) + lV[i].xyz*(rnd(seed)*2.-1.);
     vec3 L = q - O; float dist = length(L); vec3 l = L/max(dist, 1e-6);
     if(dot(N, l) <= 0.) continue;
-    v[i] = traceAny(O, l, dist*(1.-1e-4) - sceneR*1e-4) ? 0. : 1.;
+    v[i] = occ(O, l, dist*(1.-1e-4) - sceneR*1e-4) ? 0. : 1.;
   }
   o0 = vec4(ao, sun, v[0], v[1]); o1 = vec4(v[2], v[3], v[4], v[5]);
 }`;
@@ -291,10 +320,30 @@ in vec2 vUv; uniform sampler2D t0; uniform vec3 fill;
 layout(location=0) out vec4 o0;
 void main(){ vec4 c = texture(t0,vUv); o0 = vec4(c.a>0. ? c.rgb : fill, 1.); }`;
 
+// normal do high em espaço tangente (na resolução da textura final)
+const HLN_FS = HEAD + BVH_GLSL + BVH_GLSL_HIGH + HL_U + `
+in vec3 vPos; in vec3 vN; in vec2 vUv; in vec4 vT;
+layout(location=0) out vec4 o;
+void main(){
+  vec3 N = normalize(vN);
+  vec3 T = vT.xyz - N*dot(N, vT.xyz); T = length(T) > 1e-6 ? normalize(T) : vec3(1.,0.,0.);
+  vec3 B = cross(N, T) * (vT.w < 0. ? -1. : 1.);
+  Hit h = traceClosestH(vPos + N*hlCage, -N, hlCage*2.);
+  vec3 t = vec3(0., 0., 1.);
+  if(h.tri >= 0){
+    vec3 n0 = texelFetch(tTrisH, tx(h.tri*9+6), 0).xyz, n1 = texelFetch(tTrisH, tx(h.tri*9+7), 0).xyz, n2 = texelFetch(tTrisH, tx(h.tri*9+8), 0).xyz;
+    vec3 n = normalize(n0*(1.-h.bc.x-h.bc.y) + n1*h.bc.x + n2*h.bc.y);
+    if(dot(n, N) < 0.) n = -n;
+    t = normalize(vec3(dot(n, T), dot(n, B), dot(n, N)));
+  }
+  o = vec4(t, 1.);
+}`;
+
 // composição final
 const COMPOSE_FS = HEAD + SH + SKY + LIGHTS + `
 in vec3 vPos; in vec3 vN; in vec2 vUv; in vec4 vT;
-uniform sampler2D tBase, tNormal, tRough, tMetal, tAO, tEmis, tSH0, tSH1, tSH2, tVisA, tVisB, tPaint;
+uniform sampler2D tBase, tNormal, tRough, tMetal, tAO, tEmis, tSH0, tSH1, tSH2, tVisA, tVisB, tPaint, tHL;
+uniform float hasHL, hlStrength;
 uniform vec4 chRough, chMetal, chAO;
 uniform float hasNormal, hasEmis, hasPaint;
 uniform float normalY, normalStrength, envSpecAmt;
@@ -356,6 +405,11 @@ void main(){
     nt = texture(tNormal, uv).xyz*2.-1.;
     nt.y *= normalY; nt.xy *= normalStrength;
     nt = normalize(vec3(nt.xy, max(nt.z, 0.02)));
+  }
+  vec3 ntHL = vec3(0., 0., 1.);
+  if(hasHL > 0.5){
+    ntHL = texture(tHL, uv).xyz; ntHL.xy *= hlStrength; ntHL = normalize(vec3(ntHL.xy, max(ntHL.z, 0.02)));
+    nt = normalize(vec3(ntHL.xy + nt.xy, ntHL.z*nt.z));   // junta high + Painter (whiteout)
   }
   vec3 N = normalize(T*nt.x + B*nt.y + Ng*nt.z);
 
@@ -430,6 +484,7 @@ void main(){
   if(hasPaint > 0.5) col *= exp2(texture(tPaint, uv).r * paintAmt);
   col *= exposure;
   if(hasEmis>0.5) col += texture(tEmis, uv).rgb*emisInt;
+  if(mode==6){ vec3 e = ntHL*0.5+0.5; o = vec4(pow(e, vec3(2.2)), 1.); return; }
   if(mode==1) col = light*exposure*0.5;
   else if(mode==2) col = vec3(ao*aoInd);
   else if(mode==3) col = vec3(visA.y);
@@ -481,7 +536,7 @@ export class Baker {
       tHdr: { value: blackHdr }, hdrRot: { value: 0 }, hdrInt: { value: 1 }, hdrLods: { value: 6 },
       sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunColor: { value: new THREE.Color() }, sunAngle: { value: 0.05 }, sunOn: { value: 0 },
       nLights: { value: 0 }, lPos: { value: v4s() }, lCol: { value: v4s() }, lDir: { value: v4s() }, lU: { value: v4s() }, lV: { value: v4s() },
-      tNodes: { value: null }, tTris: { value: null }, sceneR: { value: 1 }, aoDist: { value: 1e30 },
+      tNodes: { value: null }, tTris: { value: null }, tNodesH: { value: null }, tTrisH: { value: null }, hlOn: { value: 0 }, hlCage: { value: 0.01 }, sceneR: { value: 1 }, aoDist: { value: 1e30 },
     };
     const raw = (vs, fs, uniforms = {}, extra = {}) => new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: vs, fragmentShader: fs, depthTest: false, depthWrite: false, uniforms, ...extra });
@@ -490,6 +545,8 @@ export class Baker {
     const uvOpts = { side: THREE.DoubleSide, depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth };
     const S = this.U;
     this.gbufMat = raw(UV_VS, GBUF_FS, {}, uvOpts);
+    this.projMat = raw(QUAD_VS, PROJ_FS, { ...S, gPos: { value: null }, gNrm: { value: null } });
+    this.hlnMat = raw(UV_VS, HLN_FS, { ...S }, uvOpts);
     this.indMat = raw(QUAD_VS, INDIRECT_FS, { ...S, gPos: { value: null }, gNrm: { value: null }, tRad: { value: null },
       radGrid: { value: new THREE.Vector2(1, 1) }, frame: { value: 0 }, giAmt: { value: 1 } }, avg);
     this.dirMat = raw(QUAD_VS, DIRECT_FS, { ...S, gPos: { value: null }, gNrm: { value: null }, frame: { value: 0 } }, avg);
@@ -506,7 +563,7 @@ export class Baker {
     this.encodeMat = raw(QUAD_VS, ENCODE_FS, { t0: { value: null }, fill: { value: new THREE.Color() } });
     this.composeMat = raw(UV_VS, COMPOSE_FS, { ...S,
       tBase: { value: null }, tNormal: { value: null }, tRough: { value: null }, tMetal: { value: null }, tAO: { value: null }, tEmis: { value: null },
-      tSH0: { value: null }, tSH1: { value: null }, tSH2: { value: null }, tVisA: { value: null }, tVisB: { value: null }, tPaint: { value: null },
+      tSH0: { value: null }, tSH1: { value: null }, tSH2: { value: null }, tVisA: { value: null }, tVisB: { value: null }, tPaint: { value: null }, tHL: { value: null }, hasHL: { value: 0 }, hlStrength: { value: 1 },
       chRough: { value: new THREE.Vector4() }, chMetal: { value: new THREE.Vector4() }, chAO: { value: new THREE.Vector4(1, 0, 0, 0) },
       hasNormal: { value: 0 }, hasEmis: { value: 0 }, hasPaint: { value: 0 }, style: { value: 0 }, styleAmt: { value: 1 }, bands: { value: 3 }, brush: { value: 0.5 }, outline: { value: 0.5 }, levels: { value: 255 }, dither: { value: 1 }, seed: { value: 3.7 }, shadowTint: { value: new THREE.Color() }, lightTint: { value: new THREE.Color() }, reflMode: { value: 1 }, viewDir: { value: new THREE.Vector3(0, 0.4, 1).normalize() }, useView: { value: 1 }, reflAmt: { value: 1 }, reflContrast: { value: 1 }, edgeAmt: { value: 0.5 }, cavityAmt: { value: 0.4 }, curvScale: { value: 1 }, normalY: { value: 1 }, normalStrength: { value: 1 }, envSpecAmt: { value: 1 },
       aoTexInd: { value: 1 }, aoTexDir: { value: 0.5 }, specAmt: { value: 1 }, emisInt: { value: 1 }, paintAmt: { value: 1 },
@@ -530,6 +587,8 @@ export class Baker {
     this.bvh = buildBVH(model.sets);
     this.bvhMs = performance.now() - t0;
     this.U.tNodes.value = this.bvh.nodes; this.U.tTris.value = this.bvh.tris;
+    if (!this.bvhH) { this.U.tNodesH.value = this.bvh.nodes; this.U.tTrisH.value = this.bvh.tris; }
+    this.hln = [];
     this.U.sceneR.value = model.bounds.radius;
     for (const o of this.outputs) o?.rt?.dispose();
     this.outputs = model.sets.map(() => null);
@@ -539,6 +598,14 @@ export class Baker {
     this.lightRes = 0;
   }
   setTextures(tex) { this.textures = tex || []; }
+  // modelo detalhado (high poly) para projetar detalhe e luz no low
+  setHigh(model) {
+    this.bvhH?.nodes.dispose(); this.bvhH?.tris.dispose();
+    this.bvhH = model ? buildBVH(model.sets) : null;
+    this.highTris = model ? model.tris : 0;
+    this.U.tNodesH.value = (this.bvhH || this.bvh)?.nodes || null; this.U.tTrisH.value = (this.bvhH || this.bvh)?.tris || null;
+    this.gbufDirty = true; this.hlKey = null;
+  }
   setHDR(tex) {
     this.hdr = tex;
     if (tex) {
@@ -629,6 +696,13 @@ export class Baker {
       }
     });
     this.giAmt = S.gi.enabled ? S.gi.intensity : 0;
+    const H = S.high || {};
+    const hlUse = !!(this.bvhH && H.enabled);
+    U.hlOn.value = hlUse && H.light !== false ? 1 : 0;
+    U.hlCage.value = (H.cage ?? 0.02) * radius;
+    const key = `${hlUse}|${U.hlOn.value}|${U.hlCage.value}`;
+    if (key !== this.hlKey) { this.hlKey = key; this.gbufDirty = true; this.hln = []; }
+    this.hlUse = hlUse;
     this.S = S;
     if (lightRes !== this.lightRes) { this.lightRes = Math.min(lightRes, this.maxTex); this.gbufDirty = true; }
   }
@@ -644,6 +718,12 @@ export class Baker {
           const g = this.rt('gbuf' + k, res, res, { type: this.posType, count: 2, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
           this.clearRT(g, 0, 0, 0, 0);
           this.uvPass(g, s.geometry, this.gbufMat);
+          // com high poly: os pontos e normais passam a ser os da superfície detalhada
+          if (this.U.hlOn.value === 1) {
+            const gh = this.rt('gbufH' + k, res, res, { type: this.posType, count: 2, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+            this.projMat.uniforms.gPos.value = g.textures[0]; this.projMat.uniforms.gNrm.value = g.textures[1];
+            this.quadPass(gh, this.projMat);
+          }
         });
         this.gbufDirty = false;
       }
@@ -672,7 +752,7 @@ export class Baker {
       I.frame.value = D.frame.value = this.n;
       I.tRad.value = this.rts.rad.texture; I.radGrid.value.set(this.radGrid, this.radGrid); I.giAmt.value = this.giAmt;
       sets.forEach((s, k) => {
-        const g = this.rts['gbuf' + k];
+        const g = this.trace(k);
         I.gPos.value = D.gPos.value = g.textures[0];
         I.gNrm.value = D.gNrm.value = g.textures[1];
         this.quadPass(this.rts['ind' + k], this.indMat, null, [0, y0, res, h]);
@@ -688,11 +768,12 @@ export class Baker {
     return this.n;
   }
 
+  trace(k) { return (this.U.hlOn.value === 1 && this.rts['gbufH' + k]) || this.rts['gbuf' + k]; }
   updateRadiance() {
     const sets = this.model.sets, tile = this.radTile, rad = this.rts.rad;
     const R = this.radMat.uniforms, N = this.neutral;
     sets.forEach((s, k) => {
-      const g = this.rts['gbuf' + k], ind = this.rts['ind' + k], dir = this.rts['dir' + k];
+      const g = this.trace(k), ind = this.rts['ind' + k], dir = this.rts['dir' + k];
       const tex = this.textures[k] || {};
       R.gPos.value = g.textures[0]; R.gNrm.value = g.textures[1];
       R.tSH0.value = ind.textures[0]; R.tSH1.value = ind.textures[1]; R.tSH2.value = ind.textures[2];
@@ -758,6 +839,20 @@ export class Baker {
         d2.uniforms.tMask.value = g.textures[0]; d2.uniforms.texel.value.set(1 / res, 1 / res); d2.uniforms.radius.value = lpad;
         this.quadPass(mB, d2);
 
+        // normal do high (uma vez por resolução)
+        if (this.hlUse) {
+          if (!this.hln[k] || this.hln[k].width !== outRes) {
+            const hr = this.rt('hln' + k, outRes, outRes, { depthBuffer: true });
+            this.clearRT(hr, 0, 0, 0, 0);
+            this.uvPass(hr, s.geometry, this.hlnMat);
+            const tmp = this.rt('hlnTmp', outRes, outRes, { depthBuffer: false });
+            const D = this.dilate[1].uniforms;
+            D.t0.value = hr.texture; D.tMask.value = hr.texture; D.texel.value.set(1 / outRes, 1 / outRes); D.radius.value = 6;
+            this.quadPass(tmp, this.dilate[1]);
+            this.rts['hln' + k] = tmp; this.rts.hlnTmp = hr;
+            this.hln[k] = tmp;
+          }
+        }
         // composição
         const msaa = final && outRes <= 2048 ? Q.msaa : 0;
         const comp = this.rt('comp', outRes, outRes, { samples: msaa, depthBuffer: true });
@@ -808,6 +903,9 @@ export class Baker {
     U.tEmis.value = tex.emissive || N.black; U.hasEmis.value = tex.emissive ? 1 : 0;
     U.tSH0.value = sh.textures[0]; U.tSH1.value = sh.textures[1]; U.tSH2.value = sh.textures[2];
     U.tVisA.value = vis.textures[0]; U.tVisB.value = vis.textures[1];
+    U.hasHL.value = this.hlUse && this.hln[k] ? 1 : 0;
+    U.tHL.value = this.hln[k]?.texture || N.normal;
+    U.hlStrength.value = S.high?.strength ?? 1;
     const p = this.paint[k];
     U.tPaint.value = p ? p.texture : N.black; U.hasPaint.value = p ? 1 : 0; U.paintAmt.value = S.paint?.strength ?? 1;
     U.normalY.value = (tex.normalDirectX ?? S.material.normalDirectX) ? -1 : 1;
@@ -837,7 +935,7 @@ export class Baker {
     U.specAmt.value = S.material.specular; U.emisInt.value = S.material.emissive;
     U.exposure.value = S.output.exposure; U.saturation.value = S.output.saturation ?? 1; U.contrast.value = S.output.contrast ?? 1;
     U.tonemap.value = S.output.tonemap === 'clip' ? 0 : 1;
-    U.mode.value = { final: 0, light: 1, ao: 2, dbgSun: 3, dbgAO: 4, dbgInd: 5 }[S.output.mode] ?? 0;
+    U.mode.value = { final: 0, light: 1, ao: 2, dbgSun: 3, dbgAO: 4, dbgInd: 5, normal: 6 }[S.output.mode] ?? 0;
   }
 
   // ---------- pincel de luz ----------

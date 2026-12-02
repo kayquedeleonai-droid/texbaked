@@ -23,6 +23,7 @@ const DEFAULTS = {
   material: { normalStrength: 1, normalDirectX: false, aoTex: 1, aoTexDirect: 0.6, specular: 1, emissive: 1, defaultRough: 0.6 },
   metal: { env: 'studio', useView: true, viewAzimuth: 20, viewElevation: 25, reflection: 1, contrast: 1, edges: 0.5, cavity: 0.4 },
   paint: { strength: 1 },
+  high: { enabled: false, cage: 0.02, strength: 1, light: true },
   style: { mode: 'real', strength: 1, bands: 3, brush: 0.5, outline: 0.5, levels: 24, dither: true, posterize: false, shadowColor: '#5a5f8c', lightColor: '#fff1d6' },
   output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
 };
@@ -179,6 +180,11 @@ mount($('#ctlHdriSl'), [
 mount($('#ctlAO'), [
   slider('sky.aoDistance', 'Alcance do AO', 0, 2, 0.01, v => v === 0 ? 'todo' : f2(v), { def: 0, tip: 'Até onde uma parte escurece a outra (em raios do modelo). 0 = sem limite.' }),
 ]);
+mount($('#ctlHigh'), [
+  slider('high.cage', 'Distância', 0.002, 0.15, 0.001, v => (v * 100).toFixed(1) + '%', { def: 0.02, tip: 'Até onde o low procura a superfície do high (em % do tamanho do modelo). Aumente se aparecerem buracos.' }),
+  slider('high.strength', 'Força do relevo', 0, 2, 0.05, f2, { ...C, def: 1 }),
+  toggle('high.light', 'Sombra e AO do high', { tip: 'A luz é calculada na geometria detalhada: parafusos e sulcos fazem sombra de verdade' }),
+]);
 mount($('#ctlGI'), [
   slider('gi.intensity', 'Intensidade', 0, 2.5, 0.05, f2, { def: 1, tip: 'Quanto a luz quica entre as partes do modelo' }),
 ]);
@@ -220,7 +226,7 @@ mount($('#ctlStyle'), [
 mount($('#ctlOutput'), [
   seg('output.res', 'Resolução', [[256, '256'], [512, '512'], [1024, '1K'], [2048, '2K'], [4096, '4K']], { kind: 'final' }),
   seg('output.quality', 'Qualidade', [['draft', 'Rápida', '64 amostras por pixel'], ['good', 'Boa', '256 amostras, mapa de luz 1K'], ['max', 'Máxima', '512 amostras, mapa de luz 2K: mais lento']], { kind: 'final' }),
-  seg('output.mode', 'Gerar', [['final', 'Textura final'], ['light', 'Só luz', 'Mapa de luz para multiplicar'], ['ao', 'Só AO']], C),
+  seg('output.mode', 'Gerar', [['final', 'Textura final'], ['light', 'Só luz', 'Mapa de luz para multiplicar'], ['ao', 'Só AO'], ['normal', 'Normal do high', 'Normal map tirado do high poly (OpenGL), para usar no Painter']], C),
   slider('output.exposure', 'Exposição', 0.2, 2.5, 0.01, f2, { ...C, def: 1 }),
   slider('output.contrast', 'Contraste', 0.5, 1.6, 0.01, f2, { ...C, def: 1 }),
   slider('output.saturation', 'Saturação', 0, 1.8, 0.01, f2, { ...C, def: 1 }),
@@ -959,6 +965,29 @@ $('#chkAutoBake').addEventListener('change', e => { try { localStorage.setItem('
   if (p) linkConnect(+p || 47800, false);
 }
 
+// ---------------- high poly ----------------
+state.highFile = null;
+async function openHigh(file) {
+  setBusy(`Lendo o high poly ${file.name}…`);
+  try {
+    const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true });
+    state.highFile = file;
+    baker.setHigh(m);
+    S.high.enabled = true; syncAll();
+    const info = $('#highInfo'); info.hidden = false;
+    info.innerHTML = `<b>${esc(file.name)}</b><br>${m.tris.toLocaleString('pt-BR')} triângulos` +
+      (state.model && m.bounds.center.distanceTo(state.model.bounds.center) > state.model.bounds.radius * 0.2 ? '<span class="warn">⚠ Está longe do low poly: exporte os dois na mesma posição.</span>' : '');
+    changed();
+    toast(`High poly carregado: ${m.tris.toLocaleString('pt-BR')} triângulos.`, 'ok');
+  } catch (e) { console.error(e); toast('Não consegui abrir o high poly: ' + e.message); }
+  finally { setBusy(null); }
+}
+$('#fileHigh').addEventListener('change', e => { const f = e.target.files[0]; if (f) openHigh(f); e.target.value = ''; });
+{ const d = $('#dropHigh');
+  d.addEventListener('dragover', ev => { ev.preventDefault(); ev.stopPropagation(); d.classList.add('over'); });
+  d.addEventListener('dragleave', () => d.classList.remove('over'));
+  d.addEventListener('drop', ev => { ev.preventDefault(); ev.stopPropagation(); d.classList.remove('over'); hideVeil(); const f = ev.dataTransfer.files[0]; if (f) openHigh(f); }); }
+
 // ---------------- projetos (.texbaked), versões, desfazer ----------------
 const proj = { id: newId(), name: 'Projeto sem nome', created: Date.now(), versions: [], loading: false, thumb: null };
 const hdrBytes = new Map(); // id -> { name, bytes } dos HDRIs próprios
@@ -1000,7 +1029,7 @@ async function buildProjectBytes() {
   return buildProject({
     meta: { id: proj.id, name: proj.name, created: proj.created, modified: Date.now(), settings: S, upAxis: state.upAxis,
       assign: state.assign, overridesRemoved: removed, undo: undo.stack.slice(-60), modelName: state.modelFile?.name },
-    model: state.modelFile, textures, hdri: custom ? { name: custom.name, bytes: custom.bytes } : null,
+    model: state.modelFile, high: state.highFile, textures, hdri: custom ? { name: custom.name, bytes: custom.bytes } : null,
     paint, versions: proj.versions,
   });
 }
@@ -1061,6 +1090,8 @@ async function openProjectBytes(bytes, { id } = {}) {
         baker.importPaint(pt.set, img);
       }
     }
+    const hf = json.high ? file(json.high) : null;
+    if (hf) { const hm = await loadModelFile(hf, { upAxis: state.upAxis, allowNoUV: true }); state.highFile = hf; baker.setHigh(hm); $('#highInfo').hidden = false; $('#highInfo').innerHTML = `<b>${esc(hf.name)}</b><br>${hm.tris.toLocaleString('pt-BR')} triângulos`; }
     renderSets(); view.setTextures(texturesForBaker());
     proj.loading = false;
     changed();
@@ -1335,7 +1366,7 @@ function toast(msg, kind = '') {
 function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
-window.texbaked = { uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+window.texbaked = { openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
   baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
   idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
 renderLights();

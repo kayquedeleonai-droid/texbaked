@@ -22,11 +22,11 @@ export async function loadRoot(file) {
   throw new Error(`Formato .${ext} não suportado. Use OBJ ou FBX (GLB também funciona).`);
 }
 
-export async function loadModelFile(file, { upAxis = 'y' } = {}) {
-  return buildModel(await loadRoot(file), { name: file.name, upAxis });
+export async function loadModelFile(file, { upAxis = 'y', allowNoUV = false } = {}) {
+  return buildModel(await loadRoot(file), { name: file.name, upAxis, allowNoUV });
 }
 
-export function buildModel(root, { name = 'modelo', upAxis = 'y' } = {}) {
+export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = false } = {}) {
   if (upAxis === 'z') root.rotation.x -= Math.PI / 2;
   root.updateMatrixWorld(true);
 
@@ -44,8 +44,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y' } = {}) {
     if (g.index) g = g.toNonIndexed();
     if (!g.attributes.normal) g.computeVertexNormals();
     const P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv;
-    if (!U) warnings.add(`"${obj.name || 'malha'}" não tem UV e foi ignorada.`);
-    if (!U) return;
+    if (!U && !allowNoUV) { warnings.add(`"${obj.name || 'malha'}" não tem UV e foi ignorada.`); return; }
     nm.getNormalMatrix(obj.matrixWorld);
     const flip = obj.matrixWorld.determinant() < 0;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -64,7 +63,7 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y' } = {}) {
           n.fromBufferAttribute(N, j).applyMatrix3(nm).normalize();
           b.pos.push(v.x, v.y, v.z);
           b.nrm.push(n.x, n.y, n.z);
-          b.uv.push(U.getX(j), U.getY(j));
+          b.uv.push(U ? U.getX(j) : 0, U ? U.getY(j) : 0);
         }
       }
     }

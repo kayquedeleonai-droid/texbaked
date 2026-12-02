@@ -1,22 +1,23 @@
 // TexBaked: BVH (árvore de caixas) para ray tracing na GPU.
 // Construção com SAH em "bins"; o resultado vira duas texturas float:
 //  nós:        2 texels por nó  -> (min.xyz, filhoDireito | inícioDosTriângulos), (max.xyz, qtdTriângulos)
-//  triângulos: 6 texels por tri -> (v0, conjunto), (e1, 0), (e2, 0), (uv0, uv1), (uv2, 0, 0), (normal média, 0)
+//  triângulos: 9 texels por tri -> (v0, conjunto), (e1, 0), (e2, 0), (uv0, uv1), (uv2, 0, 0), (normal média, 0), n0, n1, n2
 import * as THREE from 'three';
 
 export const TEX_W = 2048;
+export const TRI_STRIDE = 9;
 const BINS = 12, LEAF = 4;
 
 export function buildBVH(sets) {
   // junta todos os triângulos
   let total = 0;
   for (const s of sets) total += s.geometry.attributes.position.count / 3;
-  const P = new Float32Array(total * 9), U = new Float32Array(total * 6), N = new Float32Array(total * 3), S = new Float32Array(total);
+  const P = new Float32Array(total * 9), U = new Float32Array(total * 6), N = new Float32Array(total * 3), S = new Float32Array(total), VN = new Float32Array(total * 9);
   let t = 0;
   sets.forEach((s, si) => {
     const p = s.geometry.attributes.position.array, uv = s.geometry.attributes.uv.array, n = s.geometry.attributes.normal.array;
     const cnt = p.length / 9;
-    P.set(p, t * 9); U.set(uv, t * 6);
+    P.set(p, t * 9); U.set(uv, t * 6); VN.set(n, t * 9);
     for (let i = 0; i < cnt; i++) {
       let x = n[i * 9] + n[i * 9 + 3] + n[i * 9 + 6], y = n[i * 9 + 1] + n[i * 9 + 4] + n[i * 9 + 7], z = n[i * 9 + 2] + n[i * 9 + 5] + n[i * 9 + 8];
       const l = Math.hypot(x, y, z) || 1;
@@ -146,17 +147,18 @@ export function buildBVH(sets) {
     nodeData[o + 7] = n.count;
   });
 
-  const triTexels = total * 6;
+  const triTexels = total * TRI_STRIDE;
   const triH = Math.ceil(triTexels / TEX_W);
   const triData = new Float32Array(TEX_W * triH * 4);
   for (let k = 0; k < total; k++) {
-    const i = idx[k], o = k * 24;
+    const i = idx[k], o = k * TRI_STRIDE * 4;
     const v0 = [P[i * 9], P[i * 9 + 1], P[i * 9 + 2]];
     triData[o] = v0[0]; triData[o + 1] = v0[1]; triData[o + 2] = v0[2]; triData[o + 3] = S[i];
     for (let d = 0; d < 3; d++) { triData[o + 4 + d] = P[i * 9 + 3 + d] - v0[d]; triData[o + 8 + d] = P[i * 9 + 6 + d] - v0[d]; }
     triData[o + 12] = U[i * 6]; triData[o + 13] = U[i * 6 + 1]; triData[o + 14] = U[i * 6 + 2]; triData[o + 15] = U[i * 6 + 3];
     triData[o + 16] = U[i * 6 + 4]; triData[o + 17] = U[i * 6 + 5];
     triData[o + 20] = N[i * 3]; triData[o + 21] = N[i * 3 + 1]; triData[o + 22] = N[i * 3 + 2];
+    for (let c = 0; c < 3; c++) for (let d = 0; d < 3; d++) triData[o + 24 + c * 4 + d] = VN[i * 9 + c * 3 + d];
   }
   const mk = (data, h) => {
     const tx = new THREE.DataTexture(data, TEX_W, h, THREE.RGBAFormat, THREE.FloatType);
@@ -179,9 +181,9 @@ bool boxHit(vec3 o, vec3 inv, vec3 mn, vec3 mx, float tmax, out float tn){
 }
 // Möller–Trumbore, dos dois lados
 float triHit(vec3 o, vec3 d, int t, out vec2 bc){
-  vec3 v0 = texelFetch(tTris, tx(t*6), 0).xyz;
-  vec3 e1 = texelFetch(tTris, tx(t*6+1), 0).xyz;
-  vec3 e2 = texelFetch(tTris, tx(t*6+2), 0).xyz;
+  vec3 v0 = texelFetch(tTris, tx(t*9), 0).xyz;
+  vec3 e1 = texelFetch(tTris, tx(t*9+1), 0).xyz;
+  vec3 e2 = texelFetch(tTris, tx(t*9+2), 0).xyz;
   vec3 p = cross(d, e2); float det = dot(e1, p);
   if(abs(det) < 1e-12) return -1.;
   float inv = 1./det; vec3 s = o - v0;
@@ -250,3 +252,12 @@ bool traceAny(vec3 o, vec3 d, float tmax){
   return false;
 }
 `;
+
+// a mesma travessia para uma segunda malha (o high poly): troca os nomes
+export const BVH_GLSL_HIGH = BVH_GLSL
+  .replace(/uniform highp sampler2D tNodes, tTris;/, 'uniform highp sampler2D tNodesH, tTrisH;')
+  .replace(/ivec2 tx\(int i\)\{[^}]*\}/, '')
+  .replace(/bool boxHit\([\s\S]*?\n\}\n/, '')
+  .replace(/struct Hit \{[^}]*\};/, '')
+  .replace(/\btNodes\b/g, 'tNodesH').replace(/\btTris\b/g, 'tTrisH')
+  .replace(/\btriHit\b/g, 'triHitH').replace(/\btraceClosest\b/g, 'traceClosestH').replace(/\btraceAny\b/g, 'traceAnyH');

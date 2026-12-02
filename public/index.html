@@ -49,6 +49,16 @@
         <span class="lbl">Eixo para cima</span>
         <div class="seg" id="segUp"><button data-v="y" class="on">Y</button><button data-v="z">Z</button></div>
       </div>
+      <div class="sub">
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="high.enabled"><i></i></label><b>High poly</b><small>detalhe do modelo pesado</small></div>
+        <label class="drop small" id="dropHigh">
+          <input type="file" id="fileHigh" accept=".obj,.fbx,.glb,.gltf" hidden>
+          <span class="drop-icon" aria-hidden="true">◈</span>
+          <span class="drop-txt"><b>Solte o modelo detalhado</b><br><small>na mesma posição do low poly</small></span>
+        </label>
+        <div class="info" id="highInfo" hidden></div>
+        <div id="ctlHigh"></div>
+      </div>
     </section>
 
     <section class="sec">

@@ -290,3 +290,5 @@ button.ghost.strong{color:var(--bone);border-color:var(--grime2)}
 .uvstats b{color:var(--bone)}
 .uvstats .bad{color:var(--warn)}
 .warnbox{margin-top:8px;font-size:12.5px;color:var(--warn);border:1px solid rgba(240,180,41,.35);background:rgba(240,180,41,.07);border-radius:3px;padding:6px 8px;line-height:1.35}
+
+.drop.small{padding:8px 10px;margin-top:8px}.drop.small .drop-icon{font-size:20px}
