@@ -4,6 +4,14 @@ Transforma as texturas PBR do Substance Painter (BaseColor, Normal, Roughness, M
 
 Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estático.
 
+## Novidades da v2
+- **Ray tracing na GPU** (BVH em textura): cada pixel do mapa de luz dispara raios de verdade; bake **progressivo** (fica mais limpo enquanto você olha) com **anti-ruído** guiado pela geometria. Luz indireta guardada em harmônicos esféricos L1, então o normal map continua respondendo à luz.
+- **HDRI** (5 inclusos, Poly Haven CC0, ou o seu .hdr/.exr), com giro, intensidade e fundo.
+- **Luzes**: até 6, dos tipos ponto, **spot** e **retangular** (área), com sombra macia.
+- **Metal de verdade numa textura sem PBR**: câmera virtual (reflexo e brilho do ângulo do jogador), Fresnel, reflexo de estúdio (cromado), brilho nas bordas e cavidades pela curvatura.
+- **Pincel de luz** (clarear/escurecer pintando no 3D), **Comparar** (cortina PBR × resultado), **cenas de luz** salvas.
+- **Projetos .texbaked** (zip com modelo, texturas, luz, pintura, histórico de versões e desfazer), **salvamento automático** no navegador e "Continuar de onde parou"; Ctrl+S, Ctrl+O, Ctrl+Z/Ctrl+Y.
+
 ## O que ele faz
 - **Sol** com sombra projetada (macia ou dura) de uma parte do modelo na outra.
 - **Céu + oclusão**: luz ambiente com cor de céu e de chão; cantos, frestas e o lado de dentro escurecem.

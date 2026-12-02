@@ -1,42 +1,63 @@
-// TexBaked: interface e fluxo (carregar, ajustar, bake, baixar).
+// TexBaked v2: interface e fluxo (carregar, ajustar, bake progressivo, baixar).
 import * as THREE from 'three';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
 import { loadModelFile, buildModel, classifyTexture, matchGroupToSet, CHANNELS } from './model.js';
-import { Baker, QUALITY } from './baker.js';
+import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
 import { Viewport } from './viewport.js';
+import { buildProject, parseProject, recent } from './project.js';
 
 const $ = s => document.querySelector(s);
-const STORE = 'texbaked:settings:v1';
+const STORE = 'texbaked:settings:v2';
 
 // ---------------- configurações ----------------
 const DEFAULTS = {
-  sky: { enabled: true, intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a' },
+  sky: { enabled: true, mode: 'gradient', intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a',
+    hdri: 'venice_sunset', hdriRotation: 0, hdriIntensity: 1, hdriBackground: true, aoDistance: 0 },
   sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6 },
   gi: { enabled: true, intensity: 1 },
-  points: [],
+  lights: [],
   material: { normalStrength: 1, normalDirectX: false, aoTex: 1, aoTexDirect: 0.6, specular: 1, emissive: 1, defaultRough: 0.6 },
-  output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1 },
+  metal: { env: 'studio', useView: true, viewAzimuth: 20, viewElevation: 25, reflection: 1, contrast: 1, edges: 0.5, cavity: 0.4 },
+  paint: { strength: 1 },
+  output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
 };
+
+const HDRIS = [
+  { id: 'venice_sunset', name: 'Pôr do sol (Veneza)' },
+  { id: 'spruit_sunrise', name: 'Nascer do sol (campo)' },
+  { id: 'quarry_01', name: 'Pedreira (dia aberto)' },
+  { id: 'pedestrian_overpass', name: 'Cidade (nublado)' },
+  { id: 'moonless_golf', name: 'Noite' },
+];
 
 const PRESETS = [
   { name: 'Neutra AC', color: '#d9d4c8', tip: 'Luz de cima, suave. Boa para qualquer modelo que gira no mapa.',
-    s: { sky: { enabled: true, intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a' }, sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6 }, gi: { enabled: true, intensity: 1 } } },
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a' }, sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6 } } },
   { name: 'Sol forte', color: '#ffd27a', tip: 'Sol de meio de tarde com sombra marcada.',
-    s: { sky: { enabled: true, intensity: 0.8, skyColor: '#a9c4e4', groundColor: '#5a5044' }, sun: { enabled: true, color: '#fff0d2', intensity: 2.8, azimuth: 40, elevation: 48, softness: 2 } } },
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 0.8, skyColor: '#a9c4e4', groundColor: '#5a5044' }, sun: { enabled: true, color: '#fff0d2', intensity: 2.8, azimuth: 40, elevation: 48, softness: 2 } } },
   { name: 'Entardecer', color: '#ff8a3d', tip: 'Sol baixo e alaranjado, sombras longas, céu azulado.',
-    s: { sky: { enabled: true, intensity: 0.7, skyColor: '#7d92c4', groundColor: '#4a3a33' }, sun: { enabled: true, color: '#ffb066', intensity: 2.6, azimuth: 70, elevation: 18, softness: 3 } } },
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 0.7, skyColor: '#7d92c4', groundColor: '#4a3a33' }, sun: { enabled: true, color: '#ffb066', intensity: 2.6, azimuth: 70, elevation: 18, softness: 3 } } },
   { name: 'Nublado', color: '#9aa4ad', tip: 'Sem sol: só céu claro. Oclusão bem marcada, sem sombra dura.',
-    s: { sky: { enabled: true, intensity: 1.35, skyColor: '#e4e8ec', groundColor: '#6b665f' }, sun: { enabled: false } } },
-  { name: 'Interior', color: '#6d5a48', tip: 'Ambiente escuro e quente; combine com luzes pontuais.',
-    s: { sky: { enabled: true, intensity: 0.55, skyColor: '#8f8577', groundColor: '#3a332c' }, sun: { enabled: true, color: '#ffe2b8', intensity: 1.2, azimuth: 120, elevation: 65, softness: 10 } } },
-  { name: 'Só AO', color: '#ffffff', tip: 'Branco puro: gera só a oclusão (para usar no Painter ou multiplicar).',
-    s: { sky: { enabled: true, intensity: 1, skyColor: '#ffffff', groundColor: '#ffffff' }, sun: { enabled: false }, gi: { enabled: false }, output: { mode: 'ao' } } },
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 1.35, skyColor: '#e4e8ec', groundColor: '#6b665f' }, sun: { enabled: false } } },
+  { name: 'HDRI pôr do sol', color: '#e8804a', tip: 'Ambiente real (Veneza ao entardecer) + sol quente.',
+    s: { sky: { enabled: true, mode: 'hdri', hdri: 'venice_sunset', hdriIntensity: 1, hdriRotation: 0 }, sun: { enabled: true, color: '#ffc58a', intensity: 1.8, azimuth: 75, elevation: 20, softness: 3 } } },
+  { name: 'HDRI dia aberto', color: '#8fb6e0', tip: 'Ambiente real de dia aberto + sol do meio-dia.',
+    s: { sky: { enabled: true, mode: 'hdri', hdri: 'quarry_01', hdriIntensity: 1, hdriRotation: 0 }, sun: { enabled: true, color: '#fff4e2', intensity: 2.2, azimuth: 30, elevation: 55, softness: 1.5 } } },
+  { name: 'Interior', color: '#6d5a48', tip: 'Ambiente escuro e quente; combine com luzes.',
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 0.45, skyColor: '#8f8577', groundColor: '#3a332c' }, sun: { enabled: false } } },
+  { name: 'Só AO', color: '#ffffff', tip: 'Gera só o mapa de oclusão (para usar no Painter ou multiplicar).',
+    s: { sky: { enabled: true, mode: 'gradient', intensity: 1, skyColor: '#ffffff', groundColor: '#ffffff' }, sun: { enabled: false }, gi: { enabled: false }, output: { mode: 'ao' } } },
 ];
 
 let S = loadSettings();
 function loadSettings() {
-  try { const j = JSON.parse(localStorage.getItem(STORE)); if (j) return deepMerge(structuredClone(DEFAULTS), j); } catch {}
+  try {
+    const j = JSON.parse(localStorage.getItem(STORE));
+    if (j) { const s = deepMerge(structuredClone(DEFAULTS), j); if (Array.isArray(j.lights)) s.lights = j.lights; return s; }
+  } catch {}
   return structuredClone(DEFAULTS);
 }
 function saveSettings() { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} }
@@ -53,18 +74,15 @@ const setP = (p, v) => { const ks = p.split('.'); const last = ks.pop(); ks.redu
 // ---------------- estado ----------------
 const state = {
   model: null, modelFile: null, upAxis: 'y',
-  groups: new Map(),          // prefixo -> { channel -> {file, tex, url, w, h} }
-  assign: [],                 // por conjunto: nome do grupo
-  overrides: [],              // por conjunto: { channel -> {file, tex, url} }
-  baked: false, finalRes: 0,
-  selectedPoint: -1,
+  groups: new Map(), assign: [], overrides: [],
+  baked: false, finalRes: 0, selectedLight: -1,
 };
 
 // ---------------- WebGL ----------------
 const canvas = $('#gl');
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 } catch (e) {
   document.body.innerHTML = '<div style="padding:40px;font:18px sans-serif;color:#eee;background:#111;height:100vh">Este navegador não conseguiu abrir o WebGL 2. Use o Chrome ou o Edge atualizados, com aceleração de hardware ligada.</div>';
   throw e;
@@ -76,15 +94,12 @@ const view = new Viewport(canvas, renderer);
   const gl = renderer.getContext();
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   const name = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-  $('#stGpu').innerHTML = `GPU: <b>${esc(shortGpu(name))}</b>${baker.floatOK ? '' : ' (sem float: sombras menos precisas)'} · textura máx. ${baker.maxTex}`;
+  $('#stGpu').innerHTML = `GPU: <b>${esc(shortGpu(name))}</b> · ray tracing${baker.floatOK ? '' : ' (precisão reduzida)'}`;
 }
 function shortGpu(s) { return String(s).replace(/ANGLE \((.*)\)/, '$1').replace(/, (OpenGL|Direct3D|Vulkan).*$/i, '').replace(/\s+\(0x[0-9a-f]+\)/i, '').slice(0, 60); }
 
 // ---------------- controles ----------------
-function pct(input) {
-  const min = +input.min, max = +input.max, v = +input.value;
-  input.style.setProperty('--p', ((v - min) / (max - min) * 100) + '%');
-}
+function pct(input) { const min = +input.min, max = +input.max, v = +input.value; input.style.setProperty('--p', ((v - min) / (max - min) * 100) + '%'); }
 function slider(path, label, min, max, step, fmt = v => v, opts = {}) {
   const row = document.createElement('div'); row.className = 'row';
   row.innerHTML = `<span class="lbl" title="${esc(opts.tip || '')}">${label}</span><span class="val"><input type="range" min="${min}" max="${max}" step="${step}"><output></output></span>`;
@@ -110,18 +125,34 @@ function seg(path, label, options, opts = {}) {
   const row = document.createElement('div'); row.className = 'row';
   row.innerHTML = `<span class="lbl" title="${esc(opts.tip || '')}">${label}</span><span class="val"><div class="seg"></div></span>`;
   const box = row.querySelector('.seg');
+  const get = opts.get || (() => getP(path)), set = opts.set || (v => setP(path, v));
   for (const [v, t, tip] of options) {
     const b = document.createElement('button'); b.textContent = t; b.dataset.v = v; if (tip) b.title = tip;
-    b.addEventListener('click', () => { setP(path, typeof getP(path) === 'number' ? +v : v); sync(); changed(opts.kind); });
+    b.addEventListener('click', () => {
+      const cur = get();
+      set(typeof cur === 'number' ? +v : typeof cur === 'boolean' ? v === 'true' : v);
+      sync(); changed(opts.kind); opts.after?.();
+    });
     box.appendChild(b);
   }
-  const sync = () => box.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(getP(path)) === b.dataset.v));
+  const sync = () => box.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(get()) === b.dataset.v));
+  row.sync = sync; sync();
+  return row;
+}
+function toggle(path, label, opts = {}) {
+  const row = document.createElement('div'); row.className = 'row';
+  row.innerHTML = `<span class="lbl" title="${esc(opts.tip || '')}">${label}</span><span class="val"><label class="sw"><input type="checkbox"><i></i></label></span>`;
+  const inp = row.querySelector('input');
+  const get = opts.get || (() => getP(path)), set = opts.set || (v => setP(path, v));
+  const sync = () => { inp.checked = !!get(); };
+  inp.addEventListener('change', () => { set(inp.checked); changed(opts.kind); opts.after?.(); });
   row.sync = sync; sync();
   return row;
 }
 const controls = [];
 function mount(el, rows) { for (const r of rows) { el.appendChild(r); controls.push(r); } }
 const f2 = v => v.toFixed(2), deg = v => Math.round(v) + '°', px = v => v + ' px', pc = v => Math.round(v * 100) + '%';
+const C = { kind: 'compose' };
 
 mount($('#ctlSun'), [
   color('sun.color', 'Cor'),
@@ -130,31 +161,53 @@ mount($('#ctlSun'), [
   slider('sun.elevation', 'Altura', 2, 90, 1, deg, { tip: '90° = sol a pino' }),
   slider('sun.softness', 'Sombra macia', 0, 25, 0.5, deg, { tip: 'Tamanho do sol no céu: 0 = sombra dura' }),
 ]);
-mount($('#ctlSky'), [
+mount($('#ctlSkyMode'), [
+  seg('sky.mode', 'Ambiente', [['gradient', 'Degradê'], ['hdri', 'HDRI', 'Foto 360° de um lugar real']], { after: syncSkyMode }),
+]);
+mount($('#ctlSkyGrad'), [
   color('sky.skyColor', 'Cor do céu'),
   color('sky.groundColor', 'Cor do chão', { tip: 'Luz que vem de baixo (rebatida do chão)' }),
   slider('sky.intensity', 'Intensidade', 0, 3, 0.05, f2, { def: DEFAULTS.sky.intensity }),
+]);
+mount($('#ctlHdriSl'), [
+  slider('sky.hdriIntensity', 'Intensidade', 0, 4, 0.05, f2, { def: 1 }),
+  slider('sky.hdriRotation', 'Girar', -180, 180, 1, deg, { def: 0, tip: 'Gira o ambiente em volta do modelo' }),
+  toggle('sky.hdriBackground', 'Mostrar no fundo', { kind: 'view', after: applyHdriView }),
+]);
+mount($('#ctlAO'), [
+  slider('sky.aoDistance', 'Alcance do AO', 0, 2, 0.01, v => v === 0 ? 'todo' : f2(v), { def: 0, tip: 'Até onde uma parte escurece a outra (em raios do modelo). 0 = sem limite.' }),
 ]);
 mount($('#ctlGI'), [
   slider('gi.intensity', 'Intensidade', 0, 2.5, 0.05, f2, { def: 1, tip: 'Quanto a luz quica entre as partes do modelo' }),
 ]);
 mount($('#ctlMaterial'), [
-  slider('material.normalStrength', 'Força do normal', 0, 3, 0.05, f2, { def: 1, tip: 'Quanto o relevo do normal map aparece' }),
-  slider('material.aoTex', 'AO da textura', 0, 1, 0.05, pc, { def: 1, tip: 'Quanto o AO do Painter escurece a luz ambiente' }),
-  slider('material.aoTexDirect', 'AO na luz direta', 0, 1, 0.05, pc, { def: 0.6, tip: 'Quanto o AO do Painter escurece também o sol e as lâmpadas' }),
-  slider('material.specular', 'Brilho (especular)', 0, 3, 0.05, f2, { def: 1, tip: 'Reflexo falso de metal e verniz, já que o AC não tem reflexo' }),
+  slider('material.normalStrength', 'Força do normal', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Quanto o relevo do normal map aparece' }),
+  slider('material.aoTex', 'AO da textura', 0, 1, 0.05, pc, { ...C, def: 1, tip: 'Quanto o AO do Painter escurece a luz ambiente' }),
+  slider('material.aoTexDirect', 'AO na luz direta', 0, 1, 0.05, pc, { ...C, def: 0.6, tip: 'Quanto o AO do Painter escurece também o sol e as luzes' }),
+  slider('material.specular', 'Brilho (especular)', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Brilho das luzes e do reflexo' }),
   slider('material.emissive', 'Emissivo', 0, 4, 0.05, f2, { def: 1 }),
-  slider('material.defaultRough', 'Rugosidade padrão', 0, 1, 0.01, f2, { def: 0.6, tip: 'Usada quando não há mapa de roughness' }),
+  slider('material.defaultRough', 'Rugosidade padrão', 0, 1, 0.01, f2, { ...C, def: 0.6, tip: 'Usada quando não há mapa de roughness' }),
+]);
+mount($('#ctlMetal'), [
+  seg('metal.env', 'Reflexo', [['studio', 'Estúdio', 'Caixas de luz e horizonte: metal polido de vitrine'], ['sky', 'Ambiente', 'Reflete o céu/HDRI da cena']], C),
+  slider('metal.reflection', 'Força do reflexo', 0, 2.5, 0.05, f2, { ...C, def: 1 }),
+  slider('metal.contrast', 'Contraste do reflexo', 0.5, 2.5, 0.05, f2, { ...C, def: 1, tip: 'Mais alto = metal mais "cromado", com claro e escuro marcados' }),
+  slider('metal.edges', 'Brilho nas bordas', 0, 2, 0.05, f2, { ...C, def: 0.5, tip: 'Quinas e chanfros pegam luz (usa a curvatura do normal map)' }),
+  slider('metal.cavity', 'Cavidades', 0, 1, 0.05, pc, { ...C, def: 0.4, tip: 'Escurece frestas e sulcos' }),
+  toggle('metal.useView', 'Câmera virtual', { ...C, tip: 'Reflexo e brilho calculados como se o jogador olhasse desta direção' }),
+  slider('metal.viewAzimuth', 'Câmera: direção', -180, 180, 1, deg, { ...C, def: 20 }),
+  slider('metal.viewElevation', 'Câmera: altura', -30, 85, 1, deg, { ...C, def: 25, tip: 'Altura do olhar do jogador (25° = um pouco acima)' }),
 ]);
 mount($('#ctlOutput'), [
   seg('output.res', 'Resolução', [[256, '256'], [512, '512'], [1024, '1K'], [2048, '2K'], [4096, '4K']], { kind: 'final' }),
-  seg('output.quality', 'Qualidade', [['draft', 'Rápida', 'Menos amostras: bom para testar'], ['good', 'Boa', 'Padrão'], ['max', 'Máxima', 'Mais amostras e sombras mais finas: mais lento']], { kind: 'final' }),
-  seg('output.mode', 'Gerar', [['final', 'Textura final'], ['light', 'Só luz', 'Mapa de luz cinza/colorido para multiplicar'], ['ao', 'Só AO']]),
-  slider('output.exposure', 'Exposição', 0.2, 2.5, 0.01, f2, { def: 1 }),
-  slider('output.contrast', 'Contraste', 0.5, 1.6, 0.01, f2, { def: 1 }),
-  slider('output.saturation', 'Saturação', 0, 1.8, 0.01, f2, { def: 1 }),
-  seg('output.tonemap', 'Estouro', [['soft', 'Suave', 'Comprime as partes muito claras'], ['clip', 'Cortar', 'Corta no branco']]),
-  slider('output.padding', 'Margem', 2, 32, 1, px, { def: 8, kind: 'final', tip: 'Pixels de cor estendidos para fora das ilhas da UV (medido a 1K)' }),
+  seg('output.quality', 'Qualidade', [['draft', 'Rápida', '64 amostras por pixel'], ['good', 'Boa', '256 amostras, mapa de luz 1K'], ['max', 'Máxima', '512 amostras, mapa de luz 2K: mais lento']], { kind: 'final' }),
+  seg('output.mode', 'Gerar', [['final', 'Textura final'], ['light', 'Só luz', 'Mapa de luz para multiplicar'], ['ao', 'Só AO']], C),
+  slider('output.exposure', 'Exposição', 0.2, 2.5, 0.01, f2, { ...C, def: 1 }),
+  slider('output.contrast', 'Contraste', 0.5, 1.6, 0.01, f2, { ...C, def: 1 }),
+  slider('output.saturation', 'Saturação', 0, 1.8, 0.01, f2, { ...C, def: 1 }),
+  seg('output.tonemap', 'Estouro', [['soft', 'Suave', 'Comprime as partes muito claras'], ['clip', 'Cortar', 'Corta no branco']], C),
+  toggle('output.denoise', 'Anti-ruído', { ...C, tip: 'Filtro que limpa o ruído do ray tracing (mais forte no começo)' }),
+  slider('output.padding', 'Margem', 2, 32, 1, px, { ...C, def: 8, tip: 'Pixels de cor estendidos para fora das ilhas da UV (medido a 1K)' }),
   seg('output.format', 'Formato', [['png', 'PNG'], ['jpg', 'JPG']], { kind: 'final' }),
 ]);
 
@@ -165,73 +218,161 @@ document.querySelectorAll('input[data-path]').forEach(inp => {
   inp.sync = sync; sync(); controls.push(inp);
 });
 
+// HDRI
+const hdrCache = new Map();
+let hdrLoading = null;
+const selHdri = $('#selHdri');
+function fillHdriSelect() {
+  const opts = HDRIS.map(h => `<option value="${h.id}">${esc(h.name)}</option>`);
+  for (const k of hdrCache.keys()) if (k.startsWith('custom:')) opts.push(`<option value="${esc(k)}">${esc(k.slice(7))}</option>`);
+  selHdri.innerHTML = opts.join('');
+  selHdri.value = S.sky.hdri;
+}
+selHdri.addEventListener('change', () => { S.sky.hdri = selHdri.value; ensureHdri().then(() => changed()); });
+$('#btnHdriLoad').addEventListener('click', () => {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.hdr,.exr';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    try {
+      const buf = await f.arrayBuffer();
+      const tex = await parseHdr(buf, f.name);
+      const id = 'custom:' + f.name; hdrCache.set(id, tex); hdrBytes.set(id, { name: f.name, bytes: new Uint8Array(buf) }); S.sky.hdri = id; fillHdriSelect();
+      await ensureHdri(); changed();
+    } catch (e) { toast('Não consegui ler o HDRI: ' + e.message); }
+  };
+  inp.click();
+});
+async function parseHdr(buf, name) {
+  const exr = /\.exr$/i.test(name);
+  const loader = exr ? new EXRLoader() : new HDRLoader();
+  loader.setDataType(THREE.HalfFloatType);
+  const d = loader.parse(buf);
+  const tex = new THREE.DataTexture(d.data, d.width, d.height, THREE.RGBAFormat, d.type ?? THREE.HalfFloatType);
+  tex.flipY = exr ? false : true;
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+async function ensureHdri() {
+  if (S.sky.mode !== 'hdri') { baker.setHDR(null); applyHdriView(); return; }
+  let id = S.sky.hdri;
+  if (!hdrCache.has(id)) {
+    if (id.startsWith('custom:')) { id = S.sky.hdri = 'venice_sunset'; fillHdriSelect(); }
+    if (!hdrCache.has(id)) {
+      hdrLoading = id;
+      try {
+        const r = await fetch(`hdri/${id}_1k.hdr`); if (!r.ok) throw new Error(r.status);
+        hdrCache.set(id, await parseHdr(await r.arrayBuffer(), id + '.hdr'));
+      } catch (e) { toast('Não consegui carregar o HDRI.'); return; }
+      finally { hdrLoading = null; }
+    }
+  }
+  baker.setHDR(hdrCache.get(id));
+  applyHdriView();
+}
+function applyHdriView() {
+  const tex = S.sky.mode === 'hdri' ? hdrCache.get(S.sky.hdri) : null;
+  view.setHDR(tex || null, { background: !!(tex && S.sky.hdriBackground), rotation: S.sky.hdriRotation });
+  view.updateLights(S);
+}
+function syncSkyMode() {
+  $('#ctlSkyGrad').hidden = S.sky.mode === 'hdri';
+  $('#ctlHdri').hidden = S.sky.mode !== 'hdri';
+  ensureHdri().then(() => changed());
+}
+
 // predefinições
 const presetBox = $('#presets');
 PRESETS.forEach(p => {
   const b = document.createElement('button');
   b.innerHTML = `<i style="background:${p.color}"></i>${p.name}`; b.title = p.tip;
-  b.addEventListener('click', () => {
+  b.addEventListener('click', async () => {
     deepMerge(S, structuredClone(p.s));
     if (!p.s.gi) S.gi.enabled = true;
     if (!p.s.output) S.output.mode = 'final';
     presetBox.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-    syncAll(); changed();
+    syncAll(); await ensureHdri(); changed();
   });
   presetBox.appendChild(b);
 });
 
-// luzes pontuais
-const POINT_COLORS = ['#ffb35c', '#7fc8ff', '#ff5a4f'];
-$('#btnAddPoint').addEventListener('click', () => {
-  if (S.points.length >= 3) return toast('O máximo são 3 luzes pontuais.');
-  const i = S.points.length;
-  const ang = i * 2.1;
-  S.points.push({ enabled: true, color: POINT_COLORS[i], intensity: 2.5, range: 1.6, size: 0.06, pos: [Math.cos(ang) * 0.9, 0.7, Math.sin(ang) * 0.9] });
-  renderPoints(); changed(); view.selectPoint(i);
-});
-function renderPoints() {
-  const box = $('#pointList'); box.innerHTML = '';
-  if (!S.points.length) { box.innerHTML = '<div class="empty-pt">Nenhuma. Use para lâmpadas, telas, fogo… Clique na bolinha no 3D e arraste as setas para posicionar.</div>'; return; }
-  S.points.forEach((p, i) => {
-    const d = document.createElement('div'); d.className = 'pt' + (state.selectedPoint === i ? ' sel' : '');
-    d.innerHTML = `<div class="pt-h"><label class="sw"><input type="checkbox"><i></i></label><span class="dot" style="color:${p.color};background:${p.color}"></span><span>Luz ${i + 1}</span><span class="grow"></span><button class="mini sel">Mover</button><button class="mini del" title="Remover">✕</button></div>`;
-    const chk = d.querySelector('input'); chk.checked = p.enabled;
-    chk.addEventListener('change', () => { p.enabled = chk.checked; changed(); });
-    d.querySelector('.del').addEventListener('click', () => { S.points.splice(i, 1); view.selectPoint(-1); renderPoints(); changed(); });
-    d.querySelector('.sel').addEventListener('click', () => view.selectPoint(i));
+// ---------------- luzes ----------------
+const LIGHT_COLORS = ['#ffb35c', '#7fc8ff', '#ff5a4f', '#b6ff7a', '#e08cff', '#ffe27a'];
+const TYPE_NAME = { point: 'Ponto', spot: 'Spot', rect: 'Retangular' };
+function aimAtCenter(l) {
+  const [x, y, z] = l.pos.map(v => -v);
+  const len = Math.hypot(x, y, z) || 1;
+  l.yaw = THREE.MathUtils.radToDeg(Math.atan2(x / len, z / len));
+  l.pitch = THREE.MathUtils.radToDeg(Math.asin(y / len));
+}
+document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
+  if (S.lights.length >= MAX_LIGHTS) return toast(`O máximo são ${MAX_LIGHTS} luzes.`);
+  const i = S.lights.length, ang = i * 2.1 + 0.6, type = b.dataset.add;
+  const base = { type, enabled: true, color: LIGHT_COLORS[i % 6], pos: [Math.cos(ang) * 1.0, 0.8, Math.sin(ang) * 1.0] };
+  let l;
+  if (type === 'point') l = { ...base, intensity: 2.5, range: 1.6, size: 0.06 };
+  else if (type === 'spot') l = { ...base, color: '#fff1d6', intensity: 6, range: 3, size: 0.04, angle: 45, blend: 0.35, pos: [Math.cos(ang) * 1.1, 1.3, Math.sin(ang) * 1.1] };
+  else l = { ...base, color: '#dfe9ff', intensity: 2.5, width: 0.9, height: 0.6, twoSided: false, pos: [Math.cos(ang) * 1.3, 0.7, Math.sin(ang) * 1.3] };
+  if (type !== 'point') aimAtCenter(l);
+  S.lights.push(l);
+  renderLights(); changed(); view.selectLight(i);
+}));
+function renderLights() {
+  const box = $('#lightList'); box.innerHTML = '';
+  if (!S.lights.length) { box.innerHTML = '<div class="empty-pt">Nenhuma. Ponto para lâmpadas e fogo, spot para lanterna e holofote, retangular para janela, painel ou tela. Clique na luz no 3D e arraste as setas.</div>'; return; }
+  S.lights.forEach((l, i) => {
+    const d = document.createElement('div'); d.className = 'pt' + (state.selectedLight === i ? ' sel' : '');
+    d.innerHTML = `<div class="pt-h"><label class="sw"><input type="checkbox"><i></i></label><span class="dot" style="color:${l.color};background:${l.color}"></span><span class="lt">${TYPE_NAME[l.type]} ${i + 1}</span><span class="grow"></span>${l.type !== 'point' ? '<button class="mini aim" title="Aponta para o centro do modelo">◎</button>' : ''}<button class="mini sel" title="Selecionar e mover no 3D">✥</button><button class="mini del" title="Remover">✕</button></div>`;
+    const chk = d.querySelector('input'); chk.checked = l.enabled;
+    chk.addEventListener('change', () => { l.enabled = chk.checked; changed(); });
+    d.querySelector('.del').addEventListener('click', () => { S.lights.splice(i, 1); view.selectLight(-1); renderLights(); changed(); });
+    d.querySelector('.sel').addEventListener('click', () => view.selectLight(i));
+    d.querySelector('.aim')?.addEventListener('click', () => { aimAtCenter(l); d.rows.forEach(r => r.sync()); changed(); });
+    const o = (get, set) => ({ get, set });
     const rows = [
-      color(null, 'Cor', { get: () => p.color, set: v => { p.color = v; d.querySelector('.dot').style.cssText = `color:${v};background:${v}`; } }),
-      slider(null, 'Intensidade', 0, 12, 0.05, f2, { get: () => p.intensity, set: v => p.intensity = v }),
-      slider(null, 'Alcance', 0.1, 5, 0.01, f2, { get: () => p.range, set: v => p.range = v, tip: 'Em raios do modelo' }),
-      slider(null, 'Tamanho', 0, 0.5, 0.005, f2, { get: () => p.size, set: v => p.size = v, tip: 'Tamanho da lâmpada: maior = sombra mais macia' }),
-      slider(null, 'X', -2.5, 2.5, 0.01, f2, { get: () => p.pos[0], set: v => p.pos[0] = v }),
-      slider(null, 'Y', -2.5, 2.5, 0.01, f2, { get: () => p.pos[1], set: v => p.pos[1] = v }),
-      slider(null, 'Z', -2.5, 2.5, 0.01, f2, { get: () => p.pos[2], set: v => p.pos[2] = v }),
+      color(null, 'Cor', { ...o(() => l.color, v => { l.color = v; d.querySelector('.dot').style.cssText = `color:${v};background:${v}`; }) }),
+      slider(null, 'Intensidade', 0, l.type === 'spot' ? 30 : 12, 0.05, f2, o(() => l.intensity, v => l.intensity = v)),
     ];
-    rows.forEach(r => d.appendChild(r));
-    d.posRows = rows.slice(4);
+    if (l.type !== 'rect') rows.push(
+      slider(null, 'Alcance', 0.1, 6, 0.01, f2, { ...o(() => l.range, v => l.range = v), tip: 'Em raios do modelo' }),
+      slider(null, 'Tamanho', 0, 0.5, 0.005, f2, { ...o(() => l.size, v => l.size = v), tip: 'Tamanho da lâmpada: maior = sombra mais macia' }));
+    if (l.type === 'spot') rows.push(
+      slider(null, 'Abertura', 5, 160, 1, deg, o(() => l.angle, v => l.angle = v)),
+      slider(null, 'Borda suave', 0, 1, 0.01, pc, o(() => l.blend, v => l.blend = v)));
+    if (l.type === 'rect') rows.push(
+      slider(null, 'Largura', 0.02, 3, 0.01, f2, o(() => l.width, v => l.width = v)),
+      slider(null, 'Altura', 0.02, 3, 0.01, f2, o(() => l.height, v => l.height = v)),
+      toggle(null, 'Dos dois lados', o(() => l.twoSided, v => l.twoSided = v)));
+    if (l.type !== 'point') rows.push(
+      slider(null, 'Girar', -180, 180, 1, deg, o(() => l.yaw, v => l.yaw = v)),
+      slider(null, 'Inclinar', -90, 90, 1, deg, o(() => l.pitch, v => l.pitch = v)));
+    const posRows = ['X', 'Y', 'Z'].map((n, a) => slider(null, n, -3, 3, 0.01, f2, o(() => l.pos[a], v => l.pos[a] = v)));
+    [...rows, ...posRows].forEach(r => d.appendChild(r));
+    d.rows = [...rows, ...posRows]; d.posRows = posRows;
     box.appendChild(d);
   });
 }
-view.onPointMove = (i, rel) => {
-  const p = S.points[i]; if (!p) return;
-  p.pos = rel.map(v => Math.max(-2.5, Math.min(2.5, v)));
-  const el = $('#pointList').children[i];
-  el?.posRows?.forEach(r => r.sync());
+view.onLightMove = (i, rel) => {
+  const l = S.lights[i]; if (!l) return;
+  l.pos = rel.map(v => Math.max(-3, Math.min(3, v)));
+  $('#lightList').children[i]?.posRows?.forEach(r => r.sync());
   view.updateLights(S);
 };
-view.onPointDragEnd = () => changed();
-view.onSelectPoint = i => { state.selectedPoint = i; [...$('#pointList').children].forEach((el, k) => el.classList?.toggle('sel', k === i)); };
+view.onLightDragEnd = () => changed();
+view.onSelectLight = i => { state.selectedLight = i; [...$('#lightList').children].forEach((el, k) => el.classList?.toggle('sel', k === i)); };
 
-function syncAll() { controls.forEach(c => c.sync?.()); renderPoints(); $('#segNormal').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.v === 'dx') === !!S.material.normalDirectX)); }
+function syncAll() {
+  controls.forEach(c => c.sync?.()); renderLights();
+  $('#segNormal').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.v === 'dx') === !!S.material.normalDirectX));
+  $('#ctlSkyGrad').hidden = S.sky.mode === 'hdri'; $('#ctlHdri').hidden = S.sky.mode !== 'hdri';
+  fillHdriSelect();
+}
 syncAll();
 
 $('#segNormal').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   S.material.normalDirectX = b.dataset.v === 'dx';
-  state.overrides.forEach(o => o && delete o.normalDirectX);
-  for (const g of state.groups.values()) delete g.normalDirectX;
-  syncAll(); changed();
+  syncAll(); changed('compose');
 });
 $('#segUp').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.dataset.v === state.upAxis) return;
@@ -240,64 +381,182 @@ $('#segUp').addEventListener('click', async e => {
   if (state.modelFile) await openModel(state.modelFile);
 });
 
-// ---------------- mudanças e prévia ao vivo ----------------
-let liveTimer = 0;
-function changed(kind) {
+// ---------------- mudanças ----------------
+function changed(kind = 'light') {
   saveSettings();
-  view.updateLights(S);
+  pushUndo(); markDirty();
   view.normalDX = S.material.normalDirectX; view.normalStrength = S.material.normalStrength; view.defaultRough = S.material.defaultRough;
-  if (view.mode === 'pbr') view.refreshMaterials();
-  if (kind === 'final') { updateDownloads(); return; }
+  view.updateLights(S);
+  if (kind === 'view') return;
+  if (view.mode === 'pbr' || view.mode === 'compare') view.refreshMaterials();
+  if (kind === 'compose') { recompose(); return; }
+  if (kind === 'final') {
+    if (state.baked && S.output.quality === prog.bakedQuality && !prog.active) recompose();
+    else if (S.output.quality !== prog.bakedQuality) state.baked = false;
+    updateDownloads(); return;
+  }
   state.baked = false;
   updateDownloads();
-  scheduleLive();
+  if ($('#chkLive').checked && state.model) startBake(false);
+  else if (state.model) showRefine(`Pausado: aperte BAKE ou ligue "Ao vivo"`, 0);
 }
-function scheduleLive(delay = 160) {
-  if (!$('#chkLive').checked || !state.model) return;
-  clearTimeout(liveTimer);
-  liveTimer = setTimeout(() => runBake('preview'), delay);
-}
-$('#chkLive').addEventListener('change', () => scheduleLive(0));
+$('#chkLive').addEventListener('change', () => { if ($('#chkLive').checked) changed(); });
 
-// ---------------- bake ----------------
-let job = null;      // bake em andamento
-let pending = null;  // próximo pedido
-async function runBake(quality) {
+// ---------------- bake progressivo ----------------
+const prog = { active: false, final: false, quality: 'preview', target: 0, outRes: 0, lastCompose: 0, lastNow: 0, t0: 0, bakedQuality: null, previewRes: 1024 };
+function startBake(final) {
   if (!state.model) return toast('Carregue um modelo primeiro.');
-  if (job) {
-    if (job.quality === 'preview' || quality !== 'preview') job.cancelled = true;
-    pending = quality; return;
-  }
-  const me = job = { quality, cancelled: false };
-  const final = quality !== 'preview';
-  const prog = $('#progress');
-  if (final) { prog.hidden = false; $('#btnBake').disabled = true; }
-  try {
-    const res = await baker.bake(S, texturesForBaker(), {
-      quality: final ? S.output.quality : 'preview',
-      isCancelled: () => me.cancelled,
-      onProgress: (p, label) => { if (final) { $('#progressBar').style.width = (p * 100).toFixed(1) + '%'; $('#progressTxt').textContent = `${label} · ${Math.round(p * 100)}%`; } },
-    });
+  if (hdrLoading) { setTimeout(() => startBake(final), 200); return; }
+  const q = final ? S.output.quality : 'preview';
+  const Q = QUALITY[q];
+  baker.setTextures(texturesForBaker());
+  baker.configure(S, { lightRes: Q.lightRes });
+  baker.reset();
+  baker.rowsPerStep = Math.min(baker.rowsPerStep, Q.lightRes);
+  Object.assign(prog, { active: true, final, quality: q, target: Q.spp, t0: performance.now(), lastCompose: 0,
+    outRes: Math.min(S.output.res, Q.maxOut), previewRes: Math.min(S.output.res, 1024) });
+  state.baked = false;
+  $('#progress').hidden = !final; $('#btnBake').disabled = final;
+  updateDownloads();
+}
+function stopBake() {
+  if (!prog.active) return;
+  prog.active = false;
+  baker.compose(prog.final ? prog.outRes : prog.previewRes, { final: prog.final, quality: prog.quality });
+  view.setOutputs(baker.outputs);
+  if (prog.final) finishFinal(true);
+  $('#progress').hidden = true; $('#btnBake').disabled = false;
+  showRefine(`Parado em ${baker.n} amostras`, baker.n / prog.target);
+}
+function finishFinal(stopped = false) {
+  state.baked = true; state.finalRes = prog.outRes; prog.bakedQuality = prog.quality;
+  const secs = (performance.now() - prog.t0) / 1000;
+  $('#stBake').innerHTML = `Bake: <b>${prog.outRes}×${prog.outRes}</b> · <b>${baker.n}</b> amostras · ${secs.toFixed(1)} s (mapa de luz ${baker.lightRes})`;
+  $('#progress').hidden = true; $('#btnBake').disabled = false;
+  updateDownloads();
+  addVersion();
+  toast(`${stopped ? 'Bake parado' : 'Bake pronto'}: ${prog.outRes}×${prog.outRes}, ${baker.n} amostras em ${secs.toFixed(1)} s`, 'ok');
+}
+function showRefine(txt, p) {
+  const r = $('#refine'); r.hidden = !txt;
+  $('#refineTxt').textContent = txt || '';
+  $('#refineBar').style.width = Math.min(100, (p || 0) * 100) + '%';
+}
+function recompose() {
+  if (prog.active || !baker.n) return;
+  const res = state.baked ? state.finalRes : prog.previewRes;
+  baker.S = S;
+  baker.compose(res, { final: state.baked, quality: prog.bakedQuality || 'preview' });
+  view.setOutputs(baker.outputs);
+  if (state.baked) updateDownloads();
+}
+function bakeLoop(now) {
+  requestAnimationFrame(bakeLoop);
+  if (!prog.active) return;
+  const dt = prog.lastNow ? now - prog.lastNow : 16; prog.lastNow = now;
+  if (dt > 45) baker.rowsPerStep = Math.max(8, baker.rowsPerStep * 0.7);
+  else if (dt < 24) baker.rowsPerStep = Math.min(baker.lightRes, baker.rowsPerStep * 1.2);
+  const n = baker.step();
+  const done = n >= prog.target;
+  const interval = prog.final ? 900 : (n < 6 ? 100 : 300);
+  if (done || now - prog.lastCompose > interval) {
+    baker.compose(done && prog.final ? prog.outRes : prog.previewRes, { final: done && prog.final, quality: prog.quality });
     view.setOutputs(baker.outputs);
-    if (final) {
-      state.baked = true; state.finalRes = res.outRes;
-      $('#stBake').innerHTML = `Bake: <b>${res.outRes}×${res.outRes}</b> em <b>${(res.ms / 1000).toFixed(1)} s</b> (luz ${res.lightRes})`;
-      updateDownloads();
-      toast(`Bake pronto: ${res.outRes}×${res.outRes} em ${(res.ms / 1000).toFixed(1)} s`, 'ok');
-      if (view.mode === 'pbr') setMode('baked');
-    } else {
-      $('#stBake').innerHTML = `Prévia: <b>${(res.ms).toFixed(0)} ms</b>`;
-    }
-  } catch (e) {
-    if (!e.cancelled) { console.error(e); toast('Erro no bake: ' + e.message); }
-  } finally {
-    job = null;
-    if (final) { prog.hidden = true; $('#btnBake').disabled = false; }
-    if (pending) { const q = pending; pending = null; runBake(q); }
+    prog.lastCompose = now;
+  }
+  const p = n / prog.target;
+  const label = prog.final ? 'Bake' : 'Prévia';
+  showRefine(done ? `${label}: ${n} amostras ✓` : `${label}: refinando ${n}/${prog.target} amostras`, done ? 1 : p + (baker.row / baker.lightRes) / prog.target);
+  if (prog.final) { $('#progressBar').style.width = (Math.min(1, p) * 100).toFixed(1) + '%'; $('#progressTxt').textContent = `Ray tracing · ${n}/${prog.target} amostras`; }
+  if (done) {
+    prog.active = false;
+    if (prog.final) finishFinal();
+    else { $('#stBake').innerHTML = `Prévia: <b>${n}</b> amostras em ${((now - prog.t0) / 1000).toFixed(1)} s`; updateDownloads(); }
   }
 }
-$('#btnBake').addEventListener('click', () => runBake('final'));
-$('#btnCancel').addEventListener('click', () => { if (job) job.cancelled = true; pending = null; });
+requestAnimationFrame(bakeLoop);
+$('#btnBake').addEventListener('click', () => startBake(true));
+$('#btnCancel').addEventListener('click', stopBake);
+function runBake(q) { startBake(q !== 'preview'); }
+
+// ---------------- pincel de luz ----------------
+let paintTimer = 0;
+view.onPaint = ({ set, uv, radius, sign }) => {
+  baker.paintDot(set, uv, Math.max(radius, 0.002), sign * (+$('#brushFlow').value));
+  if (!prog.active) { clearTimeout(paintTimer); paintTimer = setTimeout(recompose, 30); }
+};
+view.onPaintEnd = () => { recompose(); markDirty(); };
+$('#chkPaint').addEventListener('change', e => setPaint(e.target.checked));
+function setPaint(on) {
+  $('#chkPaint').checked = on;
+  view.paintOn = on; $('#brushBar').hidden = !on;
+  if (on) { view.selectLight(-1); if (view.mode === 'pbr' || view.mode === 'flat') setMode('baked'); }
+  else view.brushRing.visible = false;
+}
+$('#brushSize').addEventListener('input', e => { view.brushSize = +e.target.value; pct(e.target); });
+$('#brushFlow').addEventListener('input', e => pct(e.target));
+pct($('#brushSize')); pct($('#brushFlow'));
+$('#btnPaintClear').addEventListener('click', () => { baker.clearPaint(); recompose(); toast('Pintura apagada.'); });
+
+// ---------------- comparação ----------------
+const splitter = $('#splitter');
+splitter.addEventListener('pointerdown', e => {
+  splitter.setPointerCapture(e.pointerId);
+  const move = ev => {
+    const r = $('#view').getBoundingClientRect();
+    view.split = Math.min(0.95, Math.max(0.05, (ev.clientX - r.left) / r.width));
+    splitter.style.left = (view.split * 100) + '%';
+  };
+  const up = () => { splitter.removeEventListener('pointermove', move); splitter.removeEventListener('pointerup', up); };
+  splitter.addEventListener('pointermove', move); splitter.addEventListener('pointerup', up);
+});
+
+// ---------------- cenas de luz ----------------
+const SCENES = 'texbaked:scenes';
+const sceneData = () => structuredClone({ sky: S.sky, sun: S.sun, gi: S.gi, lights: S.lights, metal: S.metal, material: S.material,
+  output: { exposure: S.output.exposure, contrast: S.output.contrast, saturation: S.output.saturation, tonemap: S.output.tonemap } });
+const listScenes = () => { try { return JSON.parse(localStorage.getItem(SCENES)) || []; } catch { return []; } };
+const storeScenes = l => { try { localStorage.setItem(SCENES, JSON.stringify(l)); } catch {} };
+async function applyScene(data) {
+  const d = structuredClone(data);
+  const lights = d.lights; delete d.lights;
+  deepMerge(S, d); if (Array.isArray(lights)) S.lights = lights;
+  if (S.sky.hdri?.startsWith('custom:') && !hdrCache.has(S.sky.hdri)) S.sky.hdri = 'venice_sunset';
+  syncAll(); await ensureHdri(); changed();
+}
+$('#btnSceneSave').addEventListener('click', () => {
+  const name = prompt('Nome da cena de luz:', 'Luz CubeForge');
+  if (!name) return;
+  const l = listScenes().filter(s => s.name !== name);
+  l.unshift({ name, date: new Date().toISOString(), data: sceneData() });
+  storeScenes(l); toast(`Cena "${name}" salva.`, 'ok');
+});
+$('#btnSceneOpen').addEventListener('click', () => { renderScenes(); $('#scenes').showModal(); });
+function renderScenes() {
+  const box = $('#sceneList'); const l = listScenes();
+  box.innerHTML = l.length ? '' : '<div class="empty-pt">Nenhuma cena salva ainda. Use "Salvar cena" no painel de luz.</div>';
+  l.forEach((s, i) => {
+    const d = document.createElement('div'); d.className = 'sc';
+    d.innerHTML = `<b>${esc(s.name)}</b><small>${new Date(s.date).toLocaleDateString('pt-BR')}</small><button class="mini use">Usar</button><button class="mini dl">.json</button><button class="mini del">✕</button>`;
+    d.querySelector('.use').addEventListener('click', () => { applyScene(s.data); $('#scenes').close(); toast(`Cena "${s.name}" aplicada.`); });
+    d.querySelector('.dl').addEventListener('click', () => saveBlob(new Blob([JSON.stringify({ texbaked: 2, name: s.name, ...s.data }, null, 2)], { type: 'application/json' }), s.name.replace(/[^\w-]+/g, '_') + '.texbaked.json'));
+    d.querySelector('.del').addEventListener('click', () => { const all = listScenes(); all.splice(i, 1); storeScenes(all); renderScenes(); });
+    box.appendChild(d);
+  });
+}
+$('#btnSceneExport').addEventListener('click', () => saveBlob(new Blob([JSON.stringify({ texbaked: 2, name: 'cena', ...sceneData() }, null, 2)], { type: 'application/json' }), 'cena.texbaked.json'));
+$('#btnSceneFile').addEventListener('click', () => {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json';
+  inp.onchange = async () => {
+    try {
+      const j = JSON.parse(await inp.files[0].text());
+      const name = j.name || inp.files[0].name; delete j.texbaked; delete j.name;
+      const l = listScenes(); l.unshift({ name, date: new Date().toISOString(), data: j }); storeScenes(l);
+      await applyScene(j); $('#scenes').close(); toast(`Cena "${name}" aplicada e salva.`, 'ok');
+    } catch (e) { toast('Arquivo de cena inválido.'); }
+  };
+  inp.click();
+});
 
 function texturesForBaker() {
   if (!state.model) return [];
@@ -309,8 +568,7 @@ function texturesForBaker() {
       const src = o[k] !== undefined ? o[k] : g[k];
       if (src) t[k] = src.tex;
     }
-    const dx = o.normal?.directx ?? g.normal?.directx;
-    if (dx) t.normalDirectX = true;
+    if (o.normal?.directx ?? g.normal?.directx) t.normalDirectX = true;
     if (S.material.normalDirectX) t.normalDirectX = true;
     return t;
   });
@@ -387,9 +645,11 @@ function saveBlob(blob, name) {
 const MODEL_EXT = /\.(obj|fbx|glb|gltf)$/i, IMG_EXT = /\.(png|jpe?g|webp|tga|bmp)$/i;
 async function handleFiles(files) {
   files = [...files];
+  const projFile = files.find(f => /\.texbaked$/i.test(f.name));
+  if (projFile) return openProjectBytes(await projFile.arrayBuffer());
   const model = files.find(f => MODEL_EXT.test(f.name));
   const imgs = files.filter(f => IMG_EXT.test(f.name));
-  const other = files.filter(f => !MODEL_EXT.test(f.name) && !IMG_EXT.test(f.name) && !/\.mtl$/i.test(f.name));
+  const other = files.filter(f => !MODEL_EXT.test(f.name) && !IMG_EXT.test(f.name) && !/\.(mtl|texbaked)$/i.test(f.name));
   if (other.length) toast(`Ignorado: ${other.map(f => f.name).join(', ')}`);
   if (model) await openModel(model);
   if (imgs.length) await addTextures(imgs);
@@ -406,6 +666,7 @@ async function openModel(file) {
 }
 function setModel(m, file) {
   state.model = m; state.modelFile = file; state.baked = false;
+  if (!proj.loading && proj.name === 'Projeto sem nome') setProjName(file.name.replace(/\.[^.]+$/, ''));
   state.overrides = m.sets.map((_, i) => state.overrides[i] || {});
   baker.setModel(m);
   view.setModel(m, []);
@@ -417,7 +678,7 @@ function setModel(m, file) {
     m.warnings.map(w => `<span class="warn">⚠ ${esc(w)}</span>`).join('');
   $('#stModel').innerHTML = `Modelo: <b>${esc(file.name)}</b> · ${m.tris.toLocaleString('pt-BR')} tri`;
   $('#barInfo').textContent = `${file.name} · ${m.sets.map(s => s.name).join(', ')}`;
-  renderSets(); updateDownloads(); scheduleLive(0);
+  renderSets(); updateDownloads(); changed();
 }
 
 async function addTextures(files) {
@@ -572,38 +833,8 @@ async function loadDemo() {
 }
 $('#btnDemo').addEventListener('click', loadDemo);
 $('#btnDemo2').addEventListener('click', loadDemo);
-$('#btnReset').addEventListener('click', () => { const pts = S.points; S = structuredClone(DEFAULTS); S.points = []; presetBox.querySelectorAll('button').forEach(x => x.classList.remove('on')); view.selectPoint(-1); syncAll(); changed(); toast('Opções restauradas.'); });
+$('#btnReset').addEventListener('click', async () => { S = structuredClone(DEFAULTS); presetBox.querySelectorAll('button').forEach(x => x.classList.remove('on')); view.selectLight(-1); syncAll(); await ensureHdri(); changed(); toast('Opções restauradas.'); });
 $('#btnHelp').addEventListener('click', () => $('#help').showModal());
-
-// vistas
-function setMode(m) {
-  view.setMode(m);
-  $('#tabs').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
-  $('#wrapUV').hidden = m !== 'flat';
-  $('#viewHint').textContent = m === 'flat' ? 'Arraste para mover · roda para zoom' : 'Arraste para girar · roda para zoom · botão direito para mover';
-  view.gizmos.visible = m !== 'flat' && $('#chkGizmos').checked;
-  view.tcHelper.visible = view.gizmos.visible && !!view.tc.object;
-}
-$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.v); });
-$('#chkGizmos').addEventListener('change', e => { view.gizmos.visible = e.target.checked && view.mode !== 'flat'; view.tcHelper.visible = view.gizmos.visible && !!view.tc.object; if (!e.target.checked) view.selectPoint(-1); });
-$('#chkGrid').addEventListener('change', e => { view.grid.visible = e.target.checked; });
-$('#chkUV').addEventListener('change', e => { view.uvLines.visible = e.target.checked; });
-const acl = $('#acLight');
-acl.addEventListener('input', () => { view.acLight = +acl.value; $('#acLightOut').textContent = Math.round(acl.value * 100) + '%'; pct(acl); view.refreshMaterials(); });
-pct(acl);
-
-window.addEventListener('keydown', e => {
-  if (e.target.closest('input,select,textarea') && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const k = e.key.toLowerCase();
-  if (k === 'b') runBake('final');
-  else if (k === '1') setMode('baked');
-  else if (k === '2') setMode('pbr');
-  else if (k === '3') setMode('flat');
-  else if (k === 'f') view.frame();
-  else if (k === 'escape') view.selectPoint(-1);
-  else if (k === 'w') view.tc.setMode('translate');
-});
 
 // ---------------- link com o Substance Painter ----------------
 const LINK_PORTS = [47800, 47801, 47802, 47803, 47804, 47805];
@@ -680,7 +911,7 @@ async function linkReceive(j) {
     link.version = j.version;
     setLinkUI('on', `${j.project || 'Projeto'} · recebido às ${new Date().toLocaleTimeString('pt-BR')}`);
     toast(`Recebido do Painter: ${texFiles.length} texturas${files.length ? ' + modelo' : ''}`, 'ok');
-    if ($('#chkAutoBake').checked) runBake('final');
+    if ($('#chkAutoBake').checked) startBake(true);
   } catch (e) {
     console.error(e); setLinkUI('busy', 'Falha ao receber: ' + e.message);
     link.version = j.version; // não fica tentando em loop
@@ -709,6 +940,256 @@ $('#chkAutoBake').addEventListener('change', e => { try { localStorage.setItem('
   if (p) linkConnect(+p || 47800, false);
 }
 
+// ---------------- projetos (.texbaked), versões, desfazer ----------------
+const proj = { id: newId(), name: 'Projeto sem nome', created: Date.now(), versions: [], loading: false, thumb: null };
+const hdrBytes = new Map(); // id -> { name, bytes } dos HDRIs próprios
+function newId() { return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function setProjName(n) { proj.name = n; $('#projName').textContent = n; document.title = `${n} · TexBaked`; }
+$('#projName').addEventListener('click', () => { const n = prompt('Nome do projeto:', proj.name); if (n && n.trim()) { setProjName(n.trim()); markDirty(); } });
+function markDirty() {
+  if (proj.loading || !state.model) return;
+  const el = $('#projSaved'); el.textContent = 'alterado'; el.className = 'saved dirty';
+  scheduleAutosave();
+}
+let autosaveTimer = 0;
+function scheduleAutosave(ms = 2500) { clearTimeout(autosaveTimer); autosaveTimer = setTimeout(autosave, ms); }
+async function autosave() {
+  if (!state.model || proj.loading) return;
+  if (prog.active || view.painting) { scheduleAutosave(1500); return; }
+  try {
+    const bytes = await buildProjectBytes();
+    await recent.put({ id: proj.id, name: proj.name, modified: Date.now(), thumb: proj.thumb, bytes });
+    const el = $('#projSaved'); el.textContent = 'salvo no navegador ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); el.className = 'saved';
+  } catch (e) { console.warn(e); $('#projSaved').textContent = 'não deu para salvar no navegador'; }
+}
+const canvasBytes = (cv, type = 'image/png', q) => new Promise(r => cv.toBlob(async b => r(new Uint8Array(await b.arrayBuffer())), type, q));
+async function buildProjectBytes() {
+  const textures = [], removed = [];
+  for (const [group, g] of state.groups) for (const [channel, e] of Object.entries(g)) if (e?.file) textures.push({ group, channel, file: e.file, directx: e.directx });
+  state.overrides.forEach((o, set) => {
+    for (const [channel, e] of Object.entries(o || {})) {
+      if (e === null) removed.push({ set, channel });
+      else if (e?.file) textures.push({ set, channel, file: e.file, directx: e.directx, group: null });
+    }
+  });
+  const paint = [];
+  for (let k = 0; k < (state.model?.sets.length || 0); k++) {
+    const cv = baker.paint[k] ? baker.exportPaint(k) : null;
+    if (cv) paint.push({ set: k, png: await canvasBytes(cv), size: cv.width });
+  }
+  const custom = S.sky.hdri?.startsWith('custom:') ? hdrBytes.get(S.sky.hdri) : null;
+  return buildProject({
+    meta: { id: proj.id, name: proj.name, created: proj.created, modified: Date.now(), settings: S, upAxis: state.upAxis,
+      assign: state.assign, overridesRemoved: removed, undo: undo.stack.slice(-60), modelName: state.modelFile?.name },
+    model: state.modelFile, textures, hdri: custom ? { name: custom.name, bytes: custom.bytes } : null,
+    paint, versions: proj.versions,
+  });
+}
+async function saveProjectFile() {
+  if (!state.model) return toast('Carregue um modelo antes de salvar o projeto.');
+  setBusy('Salvando o projeto…');
+  try {
+    const bytes = await buildProjectBytes();
+    saveBlob(new Blob([bytes], { type: 'application/zip' }), proj.name.replace(/[^\w\-. ]+/g, '_').trim().replace(/\s+/g, '_') + '.texbaked');
+    await recent.put({ id: proj.id, name: proj.name, modified: Date.now(), thumb: proj.thumb, bytes });
+    const el = $('#projSaved'); el.textContent = 'salvo ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); el.className = 'saved';
+    toast(`Projeto salvo: ${(bytes.byteLength / 1048576).toFixed(1)} MB`, 'ok');
+  } catch (e) { console.error(e); toast('Não consegui salvar: ' + e.message); }
+  finally { setBusy(null); }
+}
+async function openProjectBytes(bytes, { id } = {}) {
+  setBusy('Abrindo o projeto…');
+  proj.loading = true;
+  try {
+    const { json, z, file } = parseProject(bytes);
+    if (prog.active) { prog.active = false; }
+    for (const g of state.groups.values()) Object.values(g).forEach(e => e && disposeEntry(e));
+    state.groups.clear(); state.assign = json.assign || []; state.overrides = [];
+    const s = json.settings || {};
+    S = deepMerge(structuredClone(DEFAULTS), s); S.lights = Array.isArray(s.lights) ? s.lights : [];
+    proj.id = id || json.id || newId(); proj.created = json.created || Date.now();
+    setProjName(json.name || 'Projeto');
+    state.upAxis = json.upAxis || 'y';
+    $('#segUp').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === state.upAxis));
+    if (json.hdriFile && z[json.hdriFile]) {
+      const name = json.hdriFile.split('/').pop(), hid = 'custom:' + name;
+      hdrCache.set(hid, await parseHdr(z[json.hdriFile].slice().buffer, name));
+      hdrBytes.set(hid, { name, bytes: z[json.hdriFile] });
+    }
+    for (const t of json.textures || []) {
+      const f = file(t.path); if (!f) continue;
+      const e = await loadTexture(f, t.channel); e.directx = !!t.directx;
+      if (t.set == null) { if (!state.groups.has(t.group)) state.groups.set(t.group, {}); state.groups.get(t.group)[t.channel] = e; }
+      else { state.overrides[t.set] = state.overrides[t.set] || {}; state.overrides[t.set][t.channel] = e; }
+    }
+    for (const r of json.overridesRemoved || []) { state.overrides[r.set] = state.overrides[r.set] || {}; state.overrides[r.set][r.channel] = null; }
+    proj.versions = (json.versions || []).map(v => {
+      const { thumb, images, ...meta } = v;
+      return { meta, thumb: thumb ? z[thumb] : null, images: (images || []).map(i => ({ name: i.name, bytes: z[i.path] })) };
+    });
+    proj.thumb = proj.versions[0]?.thumb || null;
+    undo.stack = Array.isArray(json.undo) && json.undo.length ? json.undo : [JSON.stringify(S)]; undo.i = undo.stack.length - 1;
+    syncAll();
+    await ensureHdri();
+    const mf = json.model ? file(json.model) : null;
+    if (mf) {
+      const m = await loadModelFile(mf, { upAxis: state.upAxis });
+      proj.loading = true;
+      setModel(m, mf);
+      for (const pt of json.paint || []) {
+        const f = file(pt.path); if (!f) continue;
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
+        baker.importPaint(pt.set, img);
+      }
+    }
+    renderSets(); view.setTextures(texturesForBaker());
+    proj.loading = false;
+    changed();
+    const el = $('#projSaved'); el.textContent = 'aberto'; el.className = 'saved';
+    toast(`Projeto "${proj.name}" aberto${proj.versions.length ? ` · ${proj.versions.length} versões no histórico` : ''}.`, 'ok');
+  } catch (e) { console.error(e); toast('Não consegui abrir o projeto: ' + e.message); }
+  finally { proj.loading = false; setBusy(null); }
+}
+function pickProject() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.texbaked,.zip';
+  inp.onchange = async () => { const f = inp.files[0]; if (f) openProjectBytes(await f.arrayBuffer()); };
+  inp.click();
+}
+$('#btnSave').addEventListener('click', saveProjectFile);
+$('#btnOpen').addEventListener('click', pickProject);
+$('#btnOpen2').addEventListener('click', pickProject);
+$('#btnNew').addEventListener('click', async () => {
+  if (state.model && !confirm('Começar um projeto novo? O atual fica salvo em "Continuar de onde parou".')) return;
+  if (state.model) { clearTimeout(autosaveTimer); await autosave(); }
+  location.href = location.pathname;
+});
+
+// versões (histórico de bakes)
+async function addVersion() {
+  if (!state.model) return;
+  const images = [];
+  let first = null;
+  for (let k = 0; k < state.model.sets.length; k++) {
+    const cv = baker.readCanvas(k); if (!cv) continue;
+    first = first || cv;
+    images.push({ name: fileNameFor(state.model.sets[k].name, 'png'), bytes: await canvasBytes(cv) });
+  }
+  if (!first) return;
+  const t = document.createElement('canvas'); t.width = t.height = 160;
+  t.getContext('2d').drawImage(first, 0, 0, 160, 160);
+  const thumb = await canvasBytes(t, 'image/jpeg', 0.82);
+  proj.versions.unshift({ meta: { id: 'v' + Date.now().toString(36), date: Date.now(), quality: prog.bakedQuality, res: state.finalRes, samples: baker.n, settings: structuredClone(S) }, thumb, images });
+  if (proj.versions.length > 20) proj.versions.length = 20;
+  proj.thumb = thumb;
+  markDirty(); scheduleAutosave(500);
+}
+const QN = { draft: 'Rápida', good: 'Boa', max: 'Máxima' };
+function renderVersions() {
+  const box = $('#versionList'); box.innerHTML = '';
+  if (!proj.versions.length) { box.innerHTML = '<div class="empty-pt">Ainda não há versões. Cada vez que você aperta BAKE e ele termina, uma versão é guardada aqui.</div>'; return; }
+  proj.versions.forEach((v, i) => {
+    const d = document.createElement('div'); d.className = 'ver';
+    const n = proj.versions.length - i;
+    const url = v.thumb ? URL.createObjectURL(new Blob([v.thumb], { type: 'image/jpeg' })) : '';
+    d.innerHTML = `<img alt="" src="${url}"><div class="vt"><b>Versão ${n}${i === 0 ? ' · atual' : ''}</b>${new Date(v.meta.date).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}<br>${v.meta.res}px · ${QN[v.meta.quality] || ''} · ${v.meta.samples || ''} amostras</div><div class="vb"><button class="mini use" title="Volta a luz e as opções desta versão">Usar esta luz</button><button class="mini dl">Baixar</button><button class="mini del" title="Apagar versão">✕</button></div>`;
+    d.querySelector('.use').addEventListener('click', async () => { await applyScene(v.meta.settings); $('#history').close(); toast(`Luz da versão ${n} aplicada. Aperte BAKE para gerar de novo.`); });
+    d.querySelector('.dl').addEventListener('click', () => {
+      if (v.images.length === 1) saveBlob(new Blob([v.images[0].bytes], { type: 'image/png' }), v.images[0].name.replace(/(\.png)$/, `_v${n}$1`));
+      else { const files = {}; v.images.forEach(im => { files[im.name] = [im.bytes, { level: 0 }]; }); saveBlob(new Blob([zipSync(files)], { type: 'application/zip' }), `${proj.name}_v${n}.zip`); }
+    });
+    d.querySelector('.del').addEventListener('click', () => { proj.versions.splice(i, 1); renderVersions(); markDirty(); });
+    box.appendChild(d);
+  });
+}
+$('#btnHistory').addEventListener('click', () => { renderVersions(); $('#history').showModal(); });
+
+// desfazer / refazer (configurações)
+const undo = { stack: [], i: -1, timer: 0, applying: false };
+function pushUndo() {
+  if (undo.applying || proj.loading) return;
+  clearTimeout(undo.timer);
+  undo.timer = setTimeout(() => {
+    const s = JSON.stringify(S);
+    if (undo.stack[undo.i] === s) return;
+    undo.stack = undo.stack.slice(0, undo.i + 1); undo.stack.push(s);
+    if (undo.stack.length > 120) undo.stack.shift();
+    undo.i = undo.stack.length - 1;
+  }, 350);
+}
+async function undoStep(d) {
+  clearTimeout(undo.timer);
+  const j = undo.i + d;
+  if (j < 0 || j >= undo.stack.length) return toast(d < 0 ? 'Nada para desfazer.' : 'Nada para refazer.');
+  undo.i = j; undo.applying = true;
+  const s = JSON.parse(undo.stack[j]);
+  S = deepMerge(structuredClone(DEFAULTS), s); S.lights = s.lights || [];
+  syncAll(); await ensureHdri(); changed();
+  undo.applying = false;
+  toast(d < 0 ? 'Desfeito.' : 'Refeito.');
+}
+undo.stack = [JSON.stringify(S)]; undo.i = 0;
+
+// projetos recentes (tela inicial)
+async function renderRecent() {
+  let list = [];
+  try { list = await recent.list(); } catch { return; }
+  const box = $('#recentList'); box.innerHTML = '';
+  $('#recentBox').hidden = !list.length;
+  list.slice(0, 6).forEach(r => {
+    const d = document.createElement('div'); d.className = 'rc';
+    const url = r.thumb ? URL.createObjectURL(new Blob([r.thumb], { type: 'image/jpeg' })) : '';
+    d.innerHTML = `${url ? `<img alt="" src="${url}">` : '<span class="ph"></span>'}<span class="t"><b>${esc(r.name)}</b><small>${new Date(r.modified).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · ${(r.size / 1048576).toFixed(1)} MB</small></span><button class="mini" title="Tirar da lista">✕</button>`;
+    d.addEventListener('click', async e => {
+      if (e.target.tagName === 'BUTTON') { e.stopPropagation(); await recent.del(r.id); renderRecent(); return; }
+      const bytes = await recent.get(r.id); if (bytes) openProjectBytes(bytes, { id: r.id });
+    });
+    box.appendChild(d);
+  });
+}
+renderRecent();
+
+// vistas
+function setMode(m) {
+  view.setMode(m);
+  $('#tabs').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
+  $('#wrapUV').hidden = m !== 'flat';
+  $('#splitter').hidden = m !== 'compare';
+  $('#viewHint').textContent = m === 'flat' ? 'Arraste para mover · roda para zoom' : m === 'compare' ? 'Arraste a linha vermelha para comparar' : 'Arraste para girar · roda para zoom · botão direito para mover';
+  view.gizmos.visible = m !== 'flat' && $('#chkGizmos').checked;
+  view.tcHelper.visible = view.gizmos.visible && !!view.tc.object;
+  if (m === 'flat' || m === 'pbr') setPaint(false);
+}
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.v); });
+$('#chkGizmos').addEventListener('change', e => { view.gizmos.visible = e.target.checked && view.mode !== 'flat'; view.tcHelper.visible = view.gizmos.visible && !!view.tc.object; if (!e.target.checked) view.selectLight(-1); });
+$('#chkGrid').addEventListener('change', e => { view.grid.visible = e.target.checked; });
+$('#chkUV').addEventListener('change', e => { view.uvLines.visible = e.target.checked; });
+const acl = $('#acLight');
+acl.addEventListener('input', () => { view.acLight = +acl.value; $('#acLightOut').textContent = Math.round(acl.value * 100) + '%'; pct(acl); view.refreshMaterials(); });
+pct(acl);
+
+window.addEventListener('keydown', e => {
+  if (e.target.closest('input,select,textarea') && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 's') { e.preventDefault(); saveProjectFile(); }
+    else if (k === 'o') { e.preventDefault(); pickProject(); }
+    else if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoStep(-1); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); undoStep(1); }
+    return;
+  }
+  if (e.altKey) return;
+  if (document.querySelector('dialog[open]')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'b') startBake(true);
+  else if (k === '1') setMode('baked');
+  else if (k === '2') setMode('pbr');
+  else if (k === '3') setMode('compare');
+  else if (k === '4') setMode('flat');
+  else if (k === 'p') setPaint(!view.paintOn);
+  else if (k === 'f') view.frame();
+  else if (k === 'escape') { view.selectLight(-1); setPaint(false); }
+});
+
 // ---------------- utilidades ----------------
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 let toastTimer = 0;
@@ -719,6 +1200,9 @@ function toast(msg, kind = '') {
 function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
-window.texbaked = { link, linkConnect, linkSaveAll, idle: async () => { await new Promise(r => setTimeout(r, 300)); while (job || pending) await new Promise(r => setTimeout(r, 100)); }, state, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); }, baker, view, runBake, loadDemo, setMode, handleFiles, buildModel, QUALITY };
-renderPoints();
+window.texbaked = { proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+  baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
+  idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
+renderLights();
 updateDownloads();
+ensureHdri();

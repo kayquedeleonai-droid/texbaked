@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TexBaked · CubeForge</title>
-<meta name="description" content="TexBaked: transforma texturas PBR do Substance Painter em uma textura só, com luz, sombra e oclusão assadas, pronta para o AssaultCube.">
+<meta name="description" content="TexBaked: transforma texturas PBR do Substance Painter em uma textura só, com luz, sombra, oclusão, luz rebatida e reflexos assados por ray tracing. Pronta para o AssaultCube.">
 <link rel="icon" href="assets/icon.png">
 <link rel="stylesheet" href="assets/app.css">
 <script type="importmap">
@@ -19,11 +19,18 @@
       <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
       <span class="by">by CubeForge</span>
     </div>
+    <div class="proj">
+      <button class="projname" id="projName" title="Clique para renomear o projeto">Projeto sem nome</button>
+      <span class="saved" id="projSaved"></span>
+    </div>
     <div class="bar-mid" id="barInfo">Solte um modelo OBJ ou FBX e as texturas do Painter para começar</div>
     <div class="bar-right">
+      <button class="ghost" id="btnNew" title="Começar um projeto novo">Novo</button>
+      <button class="ghost" id="btnOpen" title="Abrir um projeto .texbaked (Ctrl+O)">Abrir</button>
+      <button class="ghost strong" id="btnSave" title="Baixar o projeto .texbaked com tudo dentro (Ctrl+S)">Salvar</button>
+      <button class="ghost" id="btnHistory" title="Versões dos bakes deste projeto">Histórico</button>
       <a class="ghost btnlike" href="plugin/texbaked_link.py" download title="Plugin para ligar o Substance Painter ao TexBaked (veja a Ajuda)">Plugin do Painter</a>
       <button class="ghost" id="btnDemo" title="Carrega uma caixa de exemplo com texturas PBR">Exemplo</button>
-      <button class="ghost" id="btnReset" title="Volta a luz e as opções para o padrão">Restaurar padrão</button>
       <button class="ghost" id="btnHelp">Ajuda</button>
     </div>
   </header>
@@ -52,7 +59,7 @@
       </label>
       <div class="link" id="linkBox">
         <span class="ldot" id="linkDot"></span>
-        <span class="ltxt" id="linkTxt"><b>Substance Painter</b><br><small>Desconectado</small></span>
+        <span class="ltxt" id="linkTxt"><b>Substance Painter</b><small>Desconectado</small></span>
         <button class="mini" id="btnLink" title="Conecta ao plugin TexBaked Link aberto no Painter">Conectar</button>
       </div>
       <label class="chk linkopt" id="linkOpt" hidden title="Quando chegar coisa nova do Painter, faz o bake final sozinho"><input type="checkbox" id="chkAutoBake"><span>Bake final automático ao receber</span></label>
@@ -63,9 +70,15 @@
       </div>
     </section>
 
-    <section class="sec" id="secMaterial">
+    <section class="sec">
       <h2><span class="num">03</span> Material</h2>
       <div id="ctlMaterial"></div>
+    </section>
+
+    <section class="sec">
+      <h2><span class="num">04</span> Metal e reflexo</h2>
+      <p class="note">Metal quase não tem cor própria: ele vive do reflexo. Aqui o reflexo e o brilho são assados como se o jogador estivesse olhando de uma direção.</p>
+      <div id="ctlMetal"></div>
     </section>
   </aside>
 
@@ -75,41 +88,56 @@
       <div class="tabs" id="tabs">
         <button data-v="baked" class="on" title="Como vai ficar no jogo (tecla 1)">Resultado</button>
         <button data-v="pbr" title="Materiais PBR originais com luz em tempo real (tecla 2)">PBR</button>
-        <button data-v="flat" title="A textura aberta em 2D (tecla 3)">Textura 2D</button>
+        <button data-v="compare" title="Metade PBR, metade resultado; arraste a linha (tecla 3)">Comparar</button>
+        <button data-v="flat" title="A textura aberta em 2D (tecla 4)">Textura 2D</button>
       </div>
       <div class="vtools">
-        <label class="chk" title="Refaz um bake rápido sempre que você mexe em algo"><input type="checkbox" id="chkLive" checked><span>Prévia ao vivo</span></label>
+        <label class="chk" title="Refaz o bake sozinho sempre que você mexe em algo"><input type="checkbox" id="chkLive" checked><span>Ao vivo</span></label>
+        <label class="chk" title="Pinta luz (clarear) e sombra (Shift: escurecer) direto no modelo"><input type="checkbox" id="chkPaint"><span>Pincel de luz</span></label>
         <label class="chk"><input type="checkbox" id="chkGizmos" checked><span>Luzes</span></label>
         <label class="chk"><input type="checkbox" id="chkGrid" checked><span>Grade</span></label>
         <label class="chk" id="wrapUV" hidden><input type="checkbox" id="chkUV"><span>Linhas da UV</span></label>
       </div>
     </div>
+    <div class="brushbar" id="brushBar" hidden>
+      <b>Pincel de luz</b>
+      <span>Arraste: <i class="k1">clarear</i> · com Shift: <i class="k2">escurecer</i></span>
+      <label>Tamanho <input type="range" id="brushSize" min="0.01" max="0.4" step="0.005" value="0.08"></label>
+      <label>Força <input type="range" id="brushFlow" min="0.02" max="0.6" step="0.01" value="0.15"></label>
+      <button class="mini" id="btnPaintClear">Limpar pintura</button>
+    </div>
+    <div class="splitter" id="splitter" hidden><i></i><span class="l">PBR</span><span class="r">Resultado</span></div>
     <div class="vbottom">
       <div class="aclight" title="Simula a luz do mapa do AssaultCube multiplicando a textura">
         <span>Luz do mapa (AC)</span>
         <input type="range" id="acLight" min="0.2" max="1.4" step="0.01" value="1">
         <output id="acLightOut">100%</output>
       </div>
+      <div class="refine" id="refine" hidden><i id="refineBar"></i><span id="refineTxt"></span></div>
       <div class="hint" id="viewHint">Arraste para girar · roda para zoom · botão direito para mover</div>
     </div>
     <div class="welcome" id="empty">
       <img src="assets/logo-mark.svg" alt="">
       <h1>TEX<span class="forge">BAKED</span></h1>
-      <p>Texturas PBR do Substance Painter → uma textura só, com luz, sombra e oclusão assadas. Pronta para o AssaultCube.</p>
+      <p>Texturas PBR do Substance Painter → uma textura só, com luz, sombra, oclusão, luz rebatida e reflexo assados por ray tracing. Pronta para o AssaultCube.</p>
       <ol>
         <li>Solte o modelo (<b>OBJ</b> ou <b>FBX</b>) com a UV que você fez.</li>
         <li>Solte as texturas exportadas com <b>PBR Metallic Roughness</b>.</li>
-        <li>Ajuste o sol, o céu e as luzes. A prévia atualiza sozinha.</li>
+        <li>Ajuste o sol, o céu (ou um <b>HDRI</b>) e as luzes. O bake se refaz ao vivo.</li>
         <li>Aperte <b>BAKE</b> e baixe a textura.</li>
       </ol>
-      <button class="primary" id="btnDemo2">Testar com o exemplo</button>
+      <div class="wbtns"><button class="primary" id="btnDemo2">Testar com o exemplo</button><button class="ghost" id="btnOpen2">Abrir projeto…</button></div>
+      <div class="recent" id="recentBox" hidden><h3>Continuar de onde parou</h3><div id="recentList"></div></div>
     </div>
     <div class="dropveil" id="dropveil"><div>Solte aqui o modelo e as texturas</div></div>
   </main>
 
   <aside class="panel right" id="right">
     <section class="sec">
-      <h2><span class="num">04</span> Luz</h2>
+      <h2><span class="num">05</span> Luz <span class="grow"></span>
+        <button class="mini" id="btnSceneSave" title="Salva esta iluminação com um nome">Salvar cena</button>
+        <button class="mini" id="btnSceneOpen" title="Abre uma cena salva ou um arquivo .json">Cenas…</button>
+      </h2>
       <div class="presets" id="presets"></div>
       <div class="sub">
         <div class="subh"><label class="sw"><input type="checkbox" data-path="sun.enabled"><i></i></label><b>Sol</b><small>sombra projetada</small></div>
@@ -117,26 +145,33 @@
       </div>
       <div class="sub">
         <div class="subh"><label class="sw"><input type="checkbox" data-path="sky.enabled"><i></i></label><b>Céu e oclusão</b><small>luz ambiente + AO</small></div>
-        <div id="ctlSky"></div>
+        <div id="ctlSkyMode"></div>
+        <div id="ctlSkyGrad"></div>
+        <div id="ctlHdri" hidden>
+          <div class="row"><span class="lbl">HDRI</span><span class="val"><select id="selHdri"></select><button class="mini" id="btnHdriLoad" title="Carregar um .hdr ou .exr do computador">Abrir…</button></span></div>
+          <div id="ctlHdriSl"></div>
+        </div>
+        <div id="ctlAO"></div>
       </div>
       <div class="sub">
-        <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Luz rebatida</b><small>GI: a luz que quica entre as partes</small></div>
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Luz rebatida</b><small>GI: a luz quica entre as partes</small></div>
         <div id="ctlGI"></div>
       </div>
       <div class="sub">
-        <div class="subh"><b>Luzes pontuais</b><small>lâmpadas, até 3</small><button class="mini" id="btnAddPoint">+ Adicionar</button></div>
-        <div id="pointList"></div>
+        <div class="subh"><b>Luzes</b><small>até 6</small></div>
+        <div class="addlights"><button class="mini" data-add="point">+ Ponto</button><button class="mini" data-add="spot">+ Spot</button><button class="mini" data-add="rect">+ Retangular</button></div>
+        <div id="lightList"></div>
       </div>
     </section>
 
     <section class="sec">
-      <h2><span class="num">05</span> Saída</h2>
+      <h2><span class="num">06</span> Saída</h2>
       <div id="ctlOutput"></div>
     </section>
 
     <section class="sec bake">
       <button class="bakebtn" id="btnBake"><span>BAKE</span><small>tecla B</small></button>
-      <div class="progress" id="progress" hidden><i id="progressBar"></i><span id="progressTxt"></span><button class="mini" id="btnCancel">Cancelar</button></div>
+      <div class="progress" id="progress" hidden><i id="progressBar"></i><span id="progressTxt"></span><button class="mini" id="btnCancel">Parar</button></div>
       <div id="downloads" class="downloads"></div>
     </section>
   </aside>
@@ -146,7 +181,7 @@
     <span id="stModel"></span>
     <span id="stBake"></span>
     <span class="grow"></span>
-    <span>TexBaked v1.0 · CubeForge · <a href="https://cubeforge.kayquedeleon.app/" target="_blank" rel="noopener">cubeforge.kayquedeleon.app</a></span>
+    <span>TexBaked v2.0 · CubeForge · <a href="https://cubeforge.kayquedeleon.app/" target="_blank" rel="noopener">cubeforge.kayquedeleon.app</a></span>
   </footer>
 </div>
 
@@ -154,13 +189,33 @@
   <h2>Como usar o TexBaked</h2>
   <p><b>No Painter</b>: File → Export Textures → predefinição <b>PBR Metallic Roughness</b> (PNG ou TGA). Os nomes padrão (<code>Modelo_Material_BaseColor.png</code>…) são reconhecidos sozinhos. Cada <i>texture set</i> do Painter vira uma textura de saída.</p>
   <p><b>Modelo</b>: exporte do Blender o mesmo modelo usado no Painter (OBJ ou FBX), com a mesma UV. Se ele aparecer deitado, troque o eixo para cima para <b>Z</b>.</p>
-  <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte do modelo na outra. O <b>céu</b> dá a luz ambiente e escurece cantos, frestas e o lado de dentro (oclusão). A <b>luz rebatida</b> faz a luz quicar: uma parede iluminada clareia o canto ao lado e pega um pouco da cor dela, e o emissivo ilumina o que está em volta. <b>Luzes pontuais</b> servem para lâmpadas, brilho de tela, fogo etc.; arraste a bolinha no 3D para posicionar.</p>
-  <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use uma luz de cima (predefinição <i>Neutra AC</i>) para modelos que giram no mapa, e luz mais dramática só para o que fica sempre na mesma posição. Teste com o controle <i>Luz do mapa (AC)</i> embaixo do 3D.</p>
-  <p><b>Saída</b>: a textura final é PNG ou JPG, quadrada, em potência de 2 (até 4096). A <b>margem</b> estende a cor para fora das ilhas da UV e evita costuras.</p>
-  <p><b>Link com o Painter</b>: copie <code>texbaked_link.py</code> (botão <i>Baixar o plugin</i> abaixo) para <code>Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/</code>, recarregue os plugins no menu Python e ative <i>texbaked_link</i>. No painel <i>TexBaked Link</i>, clique em <i>Abrir o TexBaked</i>. A partir daí, cada <b>Ctrl+S</b> no Painter manda as texturas (e o modelo) para cá e o bake se refaz sozinho. Com uma pasta escolhida no painel, o botão <i>Salvar na pasta do Painter</i> grava a textura assada direto nela (por exemplo, na pasta do modelo no AssaultCube). Se o navegador pedir para acessar dispositivos da rede local, permita: a conexão é só com o seu próprio computador.</p>
+  <p><b>Como funciona</b>: o TexBaked faz <b>ray tracing</b> na sua placa de vídeo. Cada pixel da textura dispara raios pelo modelo, e o bake vai ficando mais limpo enquanto você olha (barra "Refinando" embaixo do 3D). Um filtro tira o ruído no começo.</p>
+  <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte na outra. O <b>céu</b> pode ser um degradê ou um <b>HDRI</b> (foto 360° do ambiente; dá luz natural e reflexo de verdade no metal). A <b>luz rebatida</b> faz a luz quicar e pegar cor das superfícies. <b>Luzes</b>: ponto (lâmpada), spot (lanterna, holofote) e retangular (janela, painel, tela). Clique na luz no 3D e arraste as setas.</p>
+  <p><b>Metal</b>: no AC não existe reflexo, então o reflexo é assado na textura. A <b>câmera virtual</b> diz de onde o jogador costuma olhar; o <b>reflexo de estúdio</b> dá aquele visual de metal polido (caixas de luz + linha do horizonte); <b>brilho nas bordas</b> e <b>cavidades</b> usam a curvatura do normal map.</p>
+  <p><b>Pincel de luz</b>: ligue no topo do 3D e pinte no modelo para clarear; com <kbd>Shift</kbd> escurece. Bom para acertar um detalhe sem voltar ao Painter.</p>
+  <p><b>Cenas</b>: "Salvar cena" guarda toda a iluminação com um nome (fica no navegador e pode ser baixada como .json), para usar a mesma luz em todos os modelos.</p>
+  <p><b>Link com o Painter</b>: copie <code>texbaked_link.py</code> para <code>Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/</code>, recarregue os plugins no menu Python e ative <i>texbaked_link</i>. No painel <i>TexBaked Link</i>, clique em <i>Abrir o TexBaked</i>. Cada <b>Ctrl+S</b> no Painter manda as texturas (e o modelo) para cá. Se o navegador pedir para acessar dispositivos da rede local, permita: a conexão é só com o seu computador.</p>
   <p><a class="primary-link" href="plugin/texbaked_link.py" download>Baixar o plugin do Painter (texbaked_link.py)</a></p>
-  <p class="keys"><kbd>B</kbd> bake · <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> trocar a vista · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz selecionada</p>
+  <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use luz de cima (<i>Neutra AC</i>) para modelos que giram, e luz dramática só para o que fica sempre na mesma posição. Teste com <i>Luz do mapa (AC)</i>.</p>
+  <p><b>Projetos</b>: <b>Salvar</b> baixa um arquivo <code>.texbaked</code> com tudo dentro: modelo, texturas, luz, pintura e o histórico de versões. <b>Abrir</b> (ou soltar o arquivo aqui) volta exatamente de onde parou. O navegador também guarda sozinho os últimos projetos: eles aparecem na tela inicial em "Continuar de onde parou".</p>
+  <p class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> salvar · <kbd>Ctrl</kbd>+<kbd>O</kbd> abrir · <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfazer · <kbd>B</kbd> bake · <kbd>1</kbd>–<kbd>4</kbd> vistas · <kbd>P</kbd> pincel · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz</p>
+  <p class="credits">HDRIs: Poly Haven (CC0). three.js (MIT). Fontes Teko e Barlow (SIL OFL).</p>
   <form method="dialog"><button class="primary">Entendi</button></form>
+</dialog>
+
+<dialog id="scenes" class="dlg">
+  <h2>Cenas de luz</h2>
+  <div id="sceneList" class="scenelist"></div>
+  <p class="row2"><button class="ghost" id="btnSceneFile">Abrir arquivo .json…</button> <button class="ghost" id="btnSceneExport">Baixar a cena atual (.json)</button></p>
+  <form method="dialog"><button class="primary">Fechar</button></form>
+</dialog>
+
+<dialog id="history" class="dlg wide">
+  <h2>Histórico do projeto</h2>
+  <p>Cada bake final vira uma versão, com a imagem e a luz usada. Dá para voltar a luz de uma versão ou baixar a textura dela.</p>
+  <div id="versionList" class="versions"></div>
+  <p class="row2"><button class="ghost" id="btnReset" title="Volta a luz e as opções para o padrão">Restaurar luz padrão</button> <span class="grow"></span> <span class="keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz · <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz</span></p>
+  <form method="dialog"><button class="primary">Fechar</button></form>
 </dialog>
 
 <div class="toast" id="toast" hidden></div>
