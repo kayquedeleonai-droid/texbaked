@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TexBaked · CubeForge</title>
+<meta name="description" content="TexBaked: transforma texturas PBR do Substance Painter em uma textura só, com luz, sombra e oclusão assadas, pronta para o AssaultCube.">
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="assets/app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="bar">
+    <div class="brand">
+      <img class="mark" src="assets/logo-mark.svg" alt="">
+      <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
+      <span class="by">by CubeForge</span>
+    </div>
+    <div class="bar-mid" id="barInfo">Solte um modelo OBJ ou FBX e as texturas do Painter para começar</div>
+    <div class="bar-right">
+      <button class="ghost" id="btnDemo" title="Carrega uma caixa de exemplo com texturas PBR">Exemplo</button>
+      <button class="ghost" id="btnReset" title="Volta a luz e as opções para o padrão">Restaurar padrão</button>
+      <button class="ghost" id="btnHelp">Ajuda</button>
+    </div>
+  </header>
+
+  <aside class="panel left" id="left">
+    <section class="sec">
+      <h2><span class="num">01</span> Modelo</h2>
+      <label class="drop" id="dropModel">
+        <input type="file" id="fileModel" accept=".obj,.fbx,.glb,.gltf" hidden>
+        <span class="drop-icon" aria-hidden="true">◧</span>
+        <span class="drop-txt"><b>Solte o OBJ ou FBX</b><br><small>ou clique para escolher</small></span>
+      </label>
+      <div class="info" id="modelInfo" hidden></div>
+      <div class="row">
+        <span class="lbl">Eixo para cima</span>
+        <div class="seg" id="segUp"><button data-v="y" class="on">Y</button><button data-v="z">Z</button></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h2><span class="num">02</span> Texturas PBR</h2>
+      <label class="drop" id="dropTex">
+        <input type="file" id="fileTex" accept="image/png,image/jpeg,image/webp,.tga" multiple hidden>
+        <span class="drop-icon" aria-hidden="true">▦</span>
+        <span class="drop-txt"><b>Solte as texturas do Painter</b><br><small>BaseColor, Normal, Roughness, Metallic, AO, Emissive</small></span>
+      </label>
+      <div id="sets" class="sets"></div>
+      <div class="row">
+        <span class="lbl">Normal map</span>
+        <div class="seg" id="segNormal"><button data-v="gl" class="on">OpenGL</button><button data-v="dx">DirectX</button></div>
+      </div>
+    </section>
+
+    <section class="sec" id="secMaterial">
+      <h2><span class="num">03</span> Material</h2>
+      <div id="ctlMaterial"></div>
+    </section>
+  </aside>
+
+  <main class="view" id="view">
+    <canvas id="gl"></canvas>
+    <div class="vtop">
+      <div class="tabs" id="tabs">
+        <button data-v="baked" class="on" title="Como vai ficar no jogo (tecla 1)">Resultado</button>
+        <button data-v="pbr" title="Materiais PBR originais com luz em tempo real (tecla 2)">PBR</button>
+        <button data-v="flat" title="A textura aberta em 2D (tecla 3)">Textura 2D</button>
+      </div>
+      <div class="vtools">
+        <label class="chk" title="Refaz um bake rápido sempre que você mexe em algo"><input type="checkbox" id="chkLive" checked><span>Prévia ao vivo</span></label>
+        <label class="chk"><input type="checkbox" id="chkGizmos" checked><span>Luzes</span></label>
+        <label class="chk"><input type="checkbox" id="chkGrid" checked><span>Grade</span></label>
+        <label class="chk" id="wrapUV" hidden><input type="checkbox" id="chkUV"><span>Linhas da UV</span></label>
+      </div>
+    </div>
+    <div class="vbottom">
+      <div class="aclight" title="Simula a luz do mapa do AssaultCube multiplicando a textura">
+        <span>Luz do mapa (AC)</span>
+        <input type="range" id="acLight" min="0.2" max="1.4" step="0.01" value="1">
+        <output id="acLightOut">100%</output>
+      </div>
+      <div class="hint" id="viewHint">Arraste para girar · roda para zoom · botão direito para mover</div>
+    </div>
+    <div class="welcome" id="empty">
+      <img src="assets/logo-mark.svg" alt="">
+      <h1>TEX<span class="forge">BAKED</span></h1>
+      <p>Texturas PBR do Substance Painter → uma textura só, com luz, sombra e oclusão assadas. Pronta para o AssaultCube.</p>
+      <ol>
+        <li>Solte o modelo (<b>OBJ</b> ou <b>FBX</b>) com a UV que você fez.</li>
+        <li>Solte as texturas exportadas com <b>PBR Metallic Roughness</b>.</li>
+        <li>Ajuste o sol, o céu e as luzes. A prévia atualiza sozinha.</li>
+        <li>Aperte <b>BAKE</b> e baixe a textura.</li>
+      </ol>
+      <button class="primary" id="btnDemo2">Testar com o exemplo</button>
+    </div>
+    <div class="dropveil" id="dropveil"><div>Solte aqui o modelo e as texturas</div></div>
+  </main>
+
+  <aside class="panel right" id="right">
+    <section class="sec">
+      <h2><span class="num">04</span> Luz</h2>
+      <div class="presets" id="presets"></div>
+      <div class="sub">
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="sun.enabled"><i></i></label><b>Sol</b><small>sombra projetada</small></div>
+        <div id="ctlSun"></div>
+      </div>
+      <div class="sub">
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="sky.enabled"><i></i></label><b>Céu e oclusão</b><small>luz ambiente + AO</small></div>
+        <div id="ctlSky"></div>
+      </div>
+      <div class="sub">
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Luz rebatida</b><small>GI: a luz que quica entre as partes</small></div>
+        <div id="ctlGI"></div>
+      </div>
+      <div class="sub">
+        <div class="subh"><b>Luzes pontuais</b><small>lâmpadas, até 3</small><button class="mini" id="btnAddPoint">+ Adicionar</button></div>
+        <div id="pointList"></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h2><span class="num">05</span> Saída</h2>
+      <div id="ctlOutput"></div>
+    </section>
+
+    <section class="sec bake">
+      <button class="bakebtn" id="btnBake"><span>BAKE</span><small>tecla B</small></button>
+      <div class="progress" id="progress" hidden><i id="progressBar"></i><span id="progressTxt"></span><button class="mini" id="btnCancel">Cancelar</button></div>
+      <div id="downloads" class="downloads"></div>
+    </section>
+  </aside>
+
+  <footer class="status">
+    <span id="stGpu">GPU: …</span>
+    <span id="stModel"></span>
+    <span id="stBake"></span>
+    <span class="grow"></span>
+    <span>TexBaked v1.0 · CubeForge · <a href="https://cubeforge.kayquedeleon.app/" target="_blank" rel="noopener">cubeforge.kayquedeleon.app</a></span>
+  </footer>
+</div>
+
+<dialog id="help" class="dlg">
+  <h2>Como usar o TexBaked</h2>
+  <p><b>No Painter</b>: File → Export Textures → predefinição <b>PBR Metallic Roughness</b> (PNG ou TGA). Os nomes padrão (<code>Modelo_Material_BaseColor.png</code>…) são reconhecidos sozinhos. Cada <i>texture set</i> do Painter vira uma textura de saída.</p>
+  <p><b>Modelo</b>: exporte do Blender o mesmo modelo usado no Painter (OBJ ou FBX), com a mesma UV. Se ele aparecer deitado, troque o eixo para cima para <b>Z</b>.</p>
+  <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte do modelo na outra. O <b>céu</b> dá a luz ambiente e escurece cantos, frestas e o lado de dentro (oclusão). A <b>luz rebatida</b> faz a luz quicar: uma parede iluminada clareia o canto ao lado e pega um pouco da cor dela, e o emissivo ilumina o que está em volta. <b>Luzes pontuais</b> servem para lâmpadas, brilho de tela, fogo etc.; arraste a bolinha no 3D para posicionar.</p>
+  <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use uma luz de cima (predefinição <i>Neutra AC</i>) para modelos que giram no mapa, e luz mais dramática só para o que fica sempre na mesma posição. Teste com o controle <i>Luz do mapa (AC)</i> embaixo do 3D.</p>
+  <p><b>Saída</b>: a textura final é PNG ou JPG, quadrada, em potência de 2 (até 4096). A <b>margem</b> estende a cor para fora das ilhas da UV e evita costuras.</p>
+  <p class="keys"><kbd>B</kbd> bake · <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> trocar a vista · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz selecionada</p>
+  <form method="dialog"><button class="primary">Entendi</button></form>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

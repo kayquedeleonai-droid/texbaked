@@ -1,0 +1,9 @@
+{
+  // TexBaked: site estático (só arquivos de public/), servido pela Cloudflare.
+  "name": "texbaked",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="CubeForge">
+  <!-- Símbolo do CubeForge: cubo de metal gasto com a brasa vermelha da forja. Desenho original. -->
+  <defs>
+    <!-- bordas irregulares, como metal batido -->
+    <filter id="rough" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="4" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="1.6" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <!-- tinta descascada: pontos e arranhões que deixam ver o metal escuro -->
+    <filter id="chips" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".32" numOctaves="3" seed="11" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -16 11.2" result="holes"/>
+      <feComposite in="SourceGraphic" in2="holes" operator="in"/>
+    </filter>
+    <linearGradient id="hot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5a5f"/><stop offset="1" stop-color="#9c0f14"/>
+    </linearGradient>
+  </defs>
+  <g filter="url(#rough)">
+    <!-- metal escuro por baixo da pintura -->
+    <path d="M32 4 58 18v28L32 60 6 46V18z" fill="#262626"/>
+    <g filter="url(#chips)">
+      <path d="M32 4 58 18 32 32 6 18z" fill="#f2f2f2"/>
+      <path d="M6 18 32 32v28L6 46z" fill="#a3a3a3"/>
+      <path d="M58 18 32 32v28l26-14z" fill="#5c5c5c"/>
+    </g>
+    <!-- brasa da forja na face direita -->
+    <path d="M32 47 58 33v6L32 53z" fill="url(#hot)"/>
+    <!-- arestas -->
+    <path d="M32 4 58 18v28L32 60 6 46V18zM6 18l26 14 26-14M32 32v28" fill="none" stroke="#0d0d0d" stroke-width="2.2" stroke-linejoin="round"/>
+    <!-- arranhões -->
+    <path d="M14 15l9 4M38 10l7 3M12 30l5 9M47 26l-4 8M24 44l4 6" stroke="#0d0d0d" stroke-opacity=".55" stroke-width=".9"/>
+  </g>
+</svg>
