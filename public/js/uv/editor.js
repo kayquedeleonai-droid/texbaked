@@ -121,8 +121,10 @@ export class UVEditor {
       clearMirror(this.mesh);
       const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts(), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12 });
       const sym = faceSet ? null : detectSymmetry(this.mesh);
-      this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.${sym && sym.score >= 0.9 ? ` O modelo é ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a nitidez.` : ''}`);
+      this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.${sym && sym.score >= 0.9 && !this.autoMirror ? ` O modelo é ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a nitidez.` : ''}`);
+      this._symAfter = sym;
     });
+    this.autoMirrorAfter();
   }
   autoSeams(angle) {
     this.op('Costuras automáticas', () => { const n = smartSeams(this.mesh, angle, this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null); this.toast(`${n} regiões. Agora clique em Abrir.`); });
@@ -169,15 +171,28 @@ export class UVEditor {
     const before = this.seamStats();
     this.op('Abrir com costuras escondidas', () => {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
+      if (opts.placement === 'fps') {
+        // arma na mão: o que aparece na tela ganha mais pixels, o lado de baixo/de dentro ganha menos
+        const fs = faceSet || this.mesh.faces.map((_, i) => i);
+        for (const f of fs) { const v = this.vis[f]; this.mesh.importance[f] = v > 0.35 ? 2 : v > 0.12 ? 1.25 : v > 0.02 ? 0.75 : 0.4; }
+      }
       clearMirror(this.mesh);
       const vis = this.vis;
       const r = smartUnwrap(this.mesh, { angle, cylinders, faceSet, faceVis: vis, edgeVis: e => edgeVisibility(this.mesh, vis, e), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12, packOpts: this.packOpts() });
       const after = this.seamStats();
       const gain = before && before.visLen > 1e-6 && before.n ? Math.round((1 - after.visLen / before.visLen) * 100) : null;
-      this.toast(`Costuras escondidas: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` ${gain >= 0 ? gain + '% menos' : -gain + '% mais'} costura à vista que antes.` : ''} (visibilidade em ${Math.round(ms)} ms)`);
+      this.toast(`Costuras escondidas: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` ${gain >= 0 ? gain + '% menos' : -gain + '% mais'} costura à vista que antes.` : ''}${opts.placement === 'fps' ? ' O que aparece na tela ganhou até 2× mais pixels.' : ''} (visibilidade em ${Math.round(ms)} ms)`);
+      this._symAfter = faceSet ? null : detectSymmetry(this.mesh);
     });
+    this.autoMirrorAfter();
   }
 
+  // espelha sozinho quando o modelo é quase todo simétrico (vira outro passo no desfazer)
+  autoMirrorAfter() {
+    const sym = this._symAfter; this._symAfter = null;
+    if (!this.autoMirror || !sym || sym.score < 0.95) return;
+    this.sym = sym; this.mirror(1);
+  }
   // ---------- espelhar para economizar ----------
   detectMirror() {
     this.sym = detectSymmetry(this.mesh);
@@ -276,7 +291,7 @@ export class UVEditor {
     this.op('Importância', () => { for (const i of isl) for (const f of i.faces) this.mesh.importance[f] = val; });
   }
   trisToQuads() { this.op('Triângulos → quads', () => { const n0 = this.mesh.faces.length; this.mesh.trisToQuads(); this.sel.edges.clear(); this.sel.faces.clear(); this.toast(`${n0 - this.mesh.faces.length} pares viraram quads.`); }); }
-  packOpts() { const ts = this.getTexSize(); return { margin: (this.marginPx ?? 4) / ts, rotate: this.allowRotate ?? true, normalize: this.keepDensity ?? true, useImportance: true }; }
+  packOpts() { const ts = this.getTexSize(); return { margin: (this.marginPx ?? 4) / ts, rotate: this.allowRotate ?? true, normalize: this.keepDensity ?? true, useImportance: true, texSize: ts, minPx: this.minPx ?? 6 }; }
 
   // seleção
   selectAll() { if (this.mode === 'edge') this.mesh.edges.forEach((_, i) => this.sel.edges.add(i)); else this.mesh.faces.forEach((_, i) => this.sel.faces.add(i)); this.refresh(); }
@@ -464,8 +479,10 @@ export class UVEditor {
     }
     // importância (número em cima das ilhas que não são 1x)
     g.font = '600 12px "Barlow Semi Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const many = m.islands.length > 40;
     for (const isl of m.islands) {
       if ((isl.importance || 1) === 1) continue;
+      if (many && !isl.faces.some(f => this.sel.faces.has(f))) continue; // muitas ilhas: só mostra nas selecionadas
       const b = islandBounds(m, isl); const [x, y] = this.toScreen((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
       g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(x - 18, y - 9, 36, 18);
       g.fillStyle = '#ffe14d'; g.fillText(`${isl.importance}×`, x, y + 1);

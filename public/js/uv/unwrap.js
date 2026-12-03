@@ -281,7 +281,18 @@ export function pack(mesh, islands, opts = {}) {
   const by = new Map();
   for (const isl of islands) { const m = mesh.faces[isl.faces[0]]?.mat ?? 0; if (!by.has(m)) by.set(m, []); by.get(m).push(isl); }
   let last;
-  for (const list of by.values()) last = packGroup(mesh, list, opts);
+  for (const list of by.values()) {
+    last = packGroup(mesh, list, opts);
+    // peça minúscula (parafuso, rebite) some no jogo: garante um tamanho mínimo em pixels e reorganiza
+    const minPx = opts.minPx ?? 6, ts = opts.texSize || 1024;
+    if (!minPx || !last) continue;
+    let grew = 0;
+    for (const isl of list) {
+      const b = islandBounds(mesh, isl), size = Math.max(b.w, b.h) * ts;
+      if (size > 0 && size < minPx) { const k = minPx / size, cx = b.x0 + b.w / 2, cy = b.y0 + b.h / 2; transformIsland(mesh, isl, ([u, v]) => [cx + (u - cx) * k, cy + (v - cy) * k]); grew++; }
+    }
+    if (grew) last = packGroup(mesh, list, { ...opts, normalize: false });
+  }
   return last;
 }
 function packGroup(mesh, islands, { margin = 4 / 1024, rotate = true, normalize = true, useImportance = true, shape = true } = {}) {
@@ -448,10 +459,13 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   const rest = mesh.faces.map((_, i) => i).filter(i => cylFace[i] < 0 && (!inSet || inSet.has(i)));
   if (chart) chart(mesh, angle, rest); else smartSeams(mesh, angle, rest);
   let merged = null;
+  // custo da costura: comprimento (alisa o serrote) × quanto é visto (empurra para o escondido)
+  const elen = e => { const a = mesh.pos[e.a], b = mesh.pos[e.b]; return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+  const seamCost = e => elen(e) * (edgeVis ? 0.15 + edgeVis(e) : 1);
   let relaxed = null;
-  if (edgeVis && rest.length) relaxed = relaxSeamsToHidden(mesh, rest, edgeVis, { angle: Math.min(85, angle + 10) });
+  if (rest.length) relaxed = relaxSeamsToHidden(mesh, rest, seamCost, { angle: Math.min(85, angle + 10) });
   if (merge && rest.length) merged = mergeCharts(mesh, rest, { edgeVis, maxStretch });
-  if (edgeVis && rest.length) { const r2 = relaxSeamsToHidden(mesh, rest, edgeVis, { angle: 89 }); relaxed.moves2 = r2.moves; }
+  if (rest.length) { const r2 = relaxSeamsToHidden(mesh, rest, seamCost, { angle: 89 }); relaxed.moves2 = r2.moves; }
   // cilindros: corta em volta deles (fronteira) e uma linha no lado escondido
   for (const c of cyl) {
     const set = new Set(c.faces);

@@ -75,7 +75,19 @@ export function faceVisibility(mesh, { placement = 'floor', front = null } = {})
   const EL = { floor: [[-5, 0.35], [8, 1], [20, 1], [35, 0.8], [55, 0.4], [80, 0.12]], eye: [[-35, 0.35], [-15, 0.8], [0, 1], [15, 0.8], [35, 0.35], [70, 0.08]], high: [[-80, 0.2], [-55, 0.6], [-30, 1], [-12, 0.8], [5, 0.4], [30, 0.1]] }[placement] || [];
   const nAz = mesh.faces.length > 30000 ? 8 : mesh.faces.length > 6000 ? 12 : 24;
   const dirs = [];
-  for (const [el, w] of EL) for (let a = 0; a < nAz; a++) {
+  if (placement === 'fps' && front) {
+    // arma na mão: o olho fica sempre no mesmo lugar; raios num cone em volta da direção da câmera
+    const f = front.slice(), fl = Math.hypot(...f) || 1; f[0] /= fl; f[1] /= fl; f[2] /= fl;
+    const up = Math.abs(f[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const t1 = [f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]], tl = Math.hypot(...t1);
+    t1[0] /= tl; t1[1] /= tl; t1[2] /= tl;
+    const t2 = [f[1] * t1[2] - f[2] * t1[1], f[2] * t1[0] - f[0] * t1[2], f[0] * t1[1] - f[1] * t1[0]];
+    for (const [ang, w, n] of [[0, 1, 1], [8, 1, 8], [16, 0.8, 12], [26, 0.45, 16], [38, 0.15, 16]]) for (let a = 0; a < n; a++) {
+      const ph = (a + 0.5) / n * Math.PI * 2, r = Math.sin(ang * Math.PI / 180), c = Math.cos(ang * Math.PI / 180);
+      dirs.push([[f[0] * c + (t1[0] * Math.cos(ph) + t2[0] * Math.sin(ph)) * r, f[1] * c + (t1[1] * Math.cos(ph) + t2[1] * Math.sin(ph)) * r, f[2] * c + (t1[2] * Math.cos(ph) + t2[2] * Math.sin(ph)) * r], w]);
+    }
+  }
+  for (const [el, w] of placement === 'fps' ? [] : EL) for (let a = 0; a < nAz; a++) {
     const az = (a + 0.5) / nAz * Math.PI * 2, e = el * Math.PI / 180;
     const d = [Math.cos(e) * Math.sin(az), Math.sin(e), Math.cos(e) * Math.cos(az)];
     let ww = w;
@@ -193,10 +205,14 @@ export function applyMirror(mesh, sym, side = 1) {
     follow.set(fi, { leader: li, corners: f.v.map(v => L.v.indexOf(map[v])) });
   });
   // separa o lado espelho do lado que manda (costura entre faces seguidoras e não seguidoras)
+  const ek = (a, b) => a < b ? a + ',' + b : b + ',' + a;
+  const byEdge = new Map(); mesh.edges.forEach(e => byEdge.set(ek(e.a, e.b), e));
   for (const e of mesh.edges) {
     if (e.faces.length < 2) continue;
     const fl = e.faces.map(([f]) => follow.has(f));
     if (fl.some(Boolean) && fl.some(x => !x)) e.cut = true;
+    // dentro do lado espelho, as costuras copiam as do lado que manda (senão a ilha espelhada fica com outro formato)
+    else if (fl.every(Boolean)) { const m = byEdge.get(ek(map[e.a], map[e.b])); if (m) e.cut = m.cut; }
   }
   mesh.rebuildFromCuts();
   mesh.follow = follow;

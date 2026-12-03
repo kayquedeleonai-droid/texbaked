@@ -1413,7 +1413,7 @@ const uv = new UVEditor({
   onChange: () => { $('#uvWarn').hidden = !uv.dirty; },
 });
 let uvSource = null;
-const uvState = { join: 3, angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false };
+const uvState = { join: 3, angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false, autoMirror: true, minPx: 6 };
 async function loadUVMesh() {
   const f = state.modelFile; if (!f) return false;
   if (uvSource === f && uv.mesh) return true;
@@ -1463,12 +1463,17 @@ const uvRows = [
 uv.maxStretch = 1.03 + uvState.join * 0.035;
 uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
 [
-  seg(null, 'O modelo fica', [['floor', 'No chão'], ['eye', 'Na altura do olho'], ['high', 'No alto']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'De onde o jogador costuma olhar para ele' }),
+  seg(null, 'O modelo fica', [['floor', 'No chão'], ['eye', 'Altura do olho'], ['high', 'No alto'], ['fps', 'Arma na mão']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'De onde o jogador costuma olhar para ele. Arma na mão: gire o 3D até ver a arma como na tela do jogo (1ª pessoa); o que aparece ganha mais pixels e as costuras vão para o lado que nunca aparece.' }),
   toggle(null, 'Encostado na parede', { get: () => uvState.wall, set: v => { uvState.wall = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'Só a frente aparece. A frente é o lado para onde a câmera do 3D está olhando agora.' }),
+  toggle(null, 'Espelhar sozinho', { get: () => uvState.autoMirror, set: v => { uvState.autoMirror = v; uv.autoMirror = v; }, kind: 'view', tip: 'Se o modelo for 95% simétrico ou mais, as duas metades passam a dividir a mesma UV depois de abrir (o dobro de nitidez). Desfazer volta.' }),
+  slider(null, 'Peça mínima', 0, 16, 1, v => v ? v + ' px' : 'livre', { get: () => uvState.minPx, set: v => { uvState.minPx = v; uv.minPx = v; }, kind: 'view', tip: 'Parafusos e detalhes pequenos ganham pelo menos esse tamanho na textura para não virarem um borrão.' }),
 ].forEach(r => $('#uvHideCtl').appendChild(r));
+uv.autoMirror = uvState.autoMirror; uv.minPx = uvState.minPx;
 function visOpts() {
   let front = null;
-  if (uvState.wall) { const d = view.camera.position.clone().sub(view.controls.target); front = [d.x, 0, d.z]; }
+  const d = view.camera.position.clone().sub(view.controls.target);
+  if (uvState.placement === 'fps') front = [d.x, d.y, d.z];
+  else if (uvState.wall) front = [d.x, 0, d.z];
   return { placement: uvState.placement, front };
 }
 const packRows = [
@@ -1487,7 +1492,7 @@ function hideDir() {
 const UV_ACTIONS = {
   all: () => uv.selectAll(), none: () => uv.selectNone(), loop: () => uv.selectLoop(), seams: () => uv.selectSeams(),
   cut: () => uv.markSeams(true), uncut: () => uv.markSeams(false), weld: () => uv.weld(), auto: () => uv.autoSeams(uvState.angle),
-  smart: () => uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null) ,
+  smart: () => { uv.lastAngle = uvState.angle; const big = (uv.mesh?.faces.length || 0) > 8000; if (big) setBusy('Abrindo a UV…'); setTimeout(() => { try { uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null); } finally { if (big) setBusy(null); } }, big ? 30 : 0); },
   hidden: () => { uv.lastAngle = uvState.angle; setBusy('Calculando o que o jogador vê…'); setTimeout(() => { try { uv.hiddenUnwrap(uvState.angle, visOpts(), uvState.cylinders); } finally { setBusy(null); } }, 30); },
   fixall: () => uv.fixAll(),
   symfind: () => showSym(uv.detectMirror()),
@@ -1616,7 +1621,11 @@ function toast(msg, kind = '') {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast ' + kind; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
 }
-function setBusy(msg) { document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
+function setBusy(msg) {
+  let ov = document.getElementById('busyOv');
+  if (!ov) { ov = document.createElement('div'); ov.id = 'busyOv'; ov.innerHTML = '<div class="spin"></div><b></b><small>Modelos pesados podem levar alguns segundos.</small>'; document.body.appendChild(ov); }
+  ov.hidden = !msg; if (msg) ov.querySelector('b').textContent = msg;
+  document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
 
 // para testes automatizados
 window.texbaked = { mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
