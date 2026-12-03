@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { UVMesh } from './mesh.js';
 import { lscm, smartSeams, smartUnwrap, rectify, pack, equalizeDensity, texelDensity, islandBounds, islandAreas,
   minAreaRotate, rotateIsland, transformIsland, stitchEdge, faceStretch } from './unwrap.js';
-import { faceVisibility, edgeVisibility, visibilityCharts, detectSymmetry, applyMirror, clearMirror, syncFollowers, isFollowerIsland, findProblems } from './analyze.js';
+import { optimizeIsland, relaxIsland, project, straightenTube, partsOf, pasteUV } from './tools.js';
+import { faceVisibility, edgeVisibility, visibilityCharts, detectSymmetry, applyMirror, clearMirror, syncFollowers, syncFollowerCuts, isFollowerIsland, findProblems } from './analyze.js';
 
 const GOLD = 0.61803398875;
 export function islandColor(i, l = 0.55, s = 0.55) { return new THREE.Color().setHSL((i * GOLD + 0.03) % 1, s, l); }
@@ -85,6 +86,7 @@ export class UVEditor {
     if (!this.mesh) return;
     this.push(label);
     const r = fn();
+    if (syncFollowerCuts(this.mesh)) this.mesh.rebuildFromCuts();
     syncFollowers(this.mesh);
     this.changed();
     return r;
@@ -128,6 +130,82 @@ export class UVEditor {
   }
   autoSeams(angle) {
     this.op('Costuras por ângulo', () => { const n = smartSeams(this.mesh, angle, this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null); this.toast(`${n} regiões definidas. Execute o unwrap.`); });
+  }
+  // faces da seleção (faces marcadas, ou ilhas das arestas/ilhas selecionadas); vazio = tudo
+  selFaces(allIfNone = true) {
+    const m = this.mesh;
+    if (this.mode === 'face' && this.sel.faces.size) return [...this.sel.faces];
+    const isl = this.selectedIslands(); if (isl.length) return isl.flatMap(i => i.faces);
+    return allIfNone ? m.faces.map((_, i) => i) : [];
+  }
+  // Optimize (ARAP) e Relax, ilha por ilha
+  optimize(kind = 'optimize') {
+    const m = this.mesh; m.computeIslands();
+    const sel = this.selectedIslands(), isl = (sel.length ? sel : m.islands).filter(i => !isFollowerIsland(m, i));
+    this.op(kind === 'optimize' ? 'Optimize' : 'Relax', () => {
+      const before = isl.map(i => islandStretch(m, i));
+      const after = isl.map((i, k) => {
+        // guarda a UV; se piorar (ilha dobrada), recomeça do LSCM; se ainda piorar, volta
+        const ts = [...new Set(i.faces.flatMap(f => m.faces[f].t))], keep = ts.map(t => m.uv[t].slice());
+        const run = () => kind === 'optimize' ? optimizeIsland(m, i.faces) : relaxIsland(m, i.faces);
+        run(); let s = islandStretch(m, i);
+        if (s > before[k] * 1.001 && kind === 'optimize') {
+          const b = islandBounds(m, i); lscm(m, i); const b2 = islandBounds(m, i), k2 = Math.max(b.w, b.h) / (Math.max(b2.w, b2.h) || 1);
+          transformIsland(m, i, ([u, v]) => [b.x0 + (u - b2.x0) * k2, b.y0 + (v - b2.y0) * k2]);
+          run(); s = islandStretch(m, i);
+        }
+        if (kind === 'optimize' && s > before[k] * 1.001) { ts.forEach((t, j) => { m.uv[t] = keep[j]; }); s = before[k]; }
+        return s;
+      });
+      const avg = a => a.reduce((s, x) => s + x, 0) / (a.length || 1);
+      this.toast(`${kind === 'optimize' ? 'Optimize' : 'Relax'}: ${isl.length} ilha(s). Distorção média ${avg(before).toFixed(3)} → ${avg(after).toFixed(3)} (1,000 = sem distorção).`);
+    });
+  }
+  // projeções: planar, câmera, caixa, cilíndrica, esférica
+  projectSel(type, axis = 'auto') {
+    const faces = this.selFaces(true);
+    const cam = this.view.camera, tgt = this.view.controls.target;
+    const viewDir = [cam.position.x - tgt.x, cam.position.y - tgt.y, cam.position.z - tgt.z];
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const names = { planar: 'planar', view: 'pela câmera', box: 'em caixa', cylinder: 'cilíndrica', sphere: 'esférica' };
+    this.op('Projeção ' + names[type], () => {
+      clearMirror(this.mesh);
+      project(this.mesh, faces, type, { axis, viewDir, viewUp: [up.x, up.y, up.z] });
+      const all = faces.length === this.mesh.faces.length;
+      pack(this.mesh, this.leaders(), this.packOpts());
+      this.toast(`Projeção ${names[type]} aplicada em ${all ? 'todo o modelo' : faces.length + ' faces'}.`);
+    });
+  }
+  // tubo reto ao longo do caminho (cabos, mangueiras, canos curvos)
+  tubeSel() {
+    const faces = this.selFaces(false);
+    if (!faces.length) return this.toast('Selecione as faces do tubo (sem as tampas).');
+    let res;
+    this.op('Endireitar tubo', () => {
+      res = straightenTube(this.mesh, faces);
+      if (res.ok) pack(this.mesh, this.leaders(), this.packOpts());
+    });
+    if (!res.ok) { this.undoStep(-1); this.redo.pop(); return this.toast(res.reason); }
+    this.toast(`Tubo endireitado: ${res.length.toFixed(2)} × ${res.width.toFixed(2)} (comprimento × perímetro), ao longo de ${res.path} vértices.`);
+  }
+  // copiar / colar UV entre partes iguais (pedaços soltos da malha)
+  copyUV() {
+    const faces = this.selFaces(false);
+    if (!faces.length) return this.toast('Selecione a peça de origem.');
+    this.clip = partsOf(this.mesh, faces);
+    this.toast(`UV copiada de ${this.clip.length} peça(s).`);
+  }
+  pasteUVSel(all = false) {
+    if (!this.clip?.length) return this.toast('Copie a UV de uma peça primeiro.');
+    const src = this.clip[0], srcSet = new Set(src);
+    let targets = all ? partsOf(this.mesh).filter(p => p.length === src.length && !p.some(f => srcSet.has(f))) : partsOf(this.mesh, this.selFaces(false)).filter(p => !p.some(f => srcSet.has(f)));
+    if (!targets.length) return this.toast(all ? 'Nenhuma peça com a mesma contagem de faces.' : 'Selecione as peças de destino.');
+    let ok = 0, fail = 0;
+    this.op(all ? 'Colar UV em peças iguais' : 'Colar UV', () => {
+      for (const t of targets) pasteUV(this.mesh, src, t) ? ok++ : fail++;
+      syncFollowers(this.mesh);
+    });
+    this.toast(ok ? `UV colada em ${ok} peça(s), sobreposta à origem (mesma área de textura)${fail ? `; ${fail} peça(s) com geometria diferente foram ignoradas` : ''}. "Remover espelhamento" desfaz o vínculo.` : 'Nenhuma peça compatível (a geometria precisa ser igual).');
   }
   rectifySel() {
     const isl = this.selectedIslands();
@@ -251,7 +329,7 @@ export class UVEditor {
     const m = this.mesh, faces = islands.flatMap(i => i.faces);
     if (!faces.length) return;
     let n = 0;
-    for (const isl of islands) { lscm(m, isl); let neg = 0; for (const f of isl.faces) if (m.faceAreaUV(f) < 0) neg++; if (neg) { smartSeams(m, Math.min(this.lastAngle || 66, 45), isl.faces); n++; } }
+    for (const isl of islands) { smartSeams(m, Math.min(this.lastAngle || 66, 45), isl.faces); n++; }
     if (!n) return;
     m.rebuildFromCuts();
     const set = new Set(faces);
@@ -469,12 +547,14 @@ export class UVEditor {
     drawEdgeSet(this.sel.edges, '#ffe14d', 2.6);
     // ilhas espelhadas: selo "espelho" em cima da metade que manda
     if (m.follow?.size) {
-      const done = new Set();
+      // quantas cópias usam cada ilha líder (espelho = ×2, peças coladas = ×N)
+      const cnt = new Map();
+      for (const [, { leader }] of m.follow) { const li = m.faceIsland[leader]; cnt.set(li, (cnt.get(li) || 0) + 1); }
       g.font = '600 11px "Barlow Semi Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      for (const [, { leader }] of m.follow) {
-        const li = m.faceIsland[leader]; if (done.has(li)) continue; done.add(li);
+      for (const [li, c] of cnt) {
+        const n = 1 + Math.round(c / m.islands[li].faces.length);
         const b = islandBounds(m, m.islands[li]); const [x, y] = this.toScreen((b.x0 + b.x1) / 2, b.y1);
-        g.fillStyle = 'rgba(46,230,255,0.85)'; g.fillRect(x - 20, y - 2, 40, 14); g.fillStyle = '#001'; g.fillText('×2 ESPELHO', x, y + 5);
+        g.fillStyle = 'rgba(46,230,255,0.85)'; g.fillRect(x - 13, y - 2, 26, 14); g.fillStyle = '#001'; g.fillText('×' + n, x, y + 5);
       }
     }
     // importância (número em cima das ilhas que não são 1x)
@@ -639,3 +719,21 @@ function makeChecker3D() {
   return t;
 }
 export { UVMesh };
+
+// distorção média da ilha (L2 de Sander normalizado, 1 = perfeito)
+function islandStretch(m, isl) {
+  let A3 = 0, A2 = 0; const rec = [];
+  for (const fi of isl.faces) { const f = m.faces[fi];
+    for (let k = 1; k + 1 < f.v.length; k++) {
+      const P = [m.pos[f.v[0]], m.pos[f.v[k]], m.pos[f.v[k + 1]]], Q = [m.uv[f.t[0]], m.uv[f.t[k]], m.uv[f.t[k + 1]]];
+      const a2 = ((Q[1][0] - Q[0][0]) * (Q[2][1] - Q[0][1]) - (Q[2][0] - Q[0][0]) * (Q[1][1] - Q[0][1])) / 2;
+      const e1 = [0, 1, 2].map(j => P[1][j] - P[0][j]), e2 = [0, 1, 2].map(j => P[2][j] - P[0][j]);
+      const a3 = Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]) / 2;
+      if (a3 < 1e-14 || Math.abs(a2) < 1e-16) continue;
+      const [s1, t1] = Q[0], [s2, t2] = Q[1], [s3, t3] = Q[2];
+      const Ss = [0, 1, 2].map(j => (P[0][j] * (t2 - t3) + P[1][j] * (t3 - t1) + P[2][j] * (t1 - t2)) / (2 * a2));
+      const St = [0, 1, 2].map(j => (P[0][j] * (s3 - s2) + P[1][j] * (s1 - s3) + P[2][j] * (s2 - s1)) / (2 * a2));
+      rec.push([a3, (Ss[0] ** 2 + Ss[1] ** 2 + Ss[2] ** 2 + St[0] ** 2 + St[1] ** 2 + St[2] ** 2) / 2]); A3 += a3; A2 += Math.abs(a2);
+    } }
+  if (!A3) return 1; const k = A2 / A3; let L = 0; for (const [a, s] of rec) L += a * s * k; return Math.sqrt(L / A3);
+}

@@ -227,6 +227,23 @@ export function syncFollowers(mesh) {
     f.t.forEach((t, k) => { const lt = L.t[corners[k]]; if (lt !== undefined) mesh.uv[t] = mesh.uv[lt].slice(); });
   }
 }
+// costuras das faces seguidoras copiam as da líder (depois de recortar a líder); devolve se mudou algo
+export function syncFollowerCuts(mesh) {
+  if (!mesh.follow?.size) return false;
+  let changed = false;
+  for (const [fi, { leader, corners }] of mesh.follow) {
+    const F = mesh.faces[fi], L = mesh.faces[leader], n = F.v.length;
+    for (let k = 0; k < n; k++) {
+      const e = mesh.edges[F.e[k]];
+      if (e.faces.length < 2 || !e.faces.every(([f]) => mesh.follow.has(f))) continue;
+      const a = L.v[corners[k]], b = L.v[corners[(k + 1) % n]];
+      const le = mesh.edgeMap.get(a < b ? a + '_' + b : b + '_' + a);
+      if (le === undefined) continue;
+      const c = mesh.edges[le].cut; if (e.cut !== c) { e.cut = c; changed = true; }
+    }
+  }
+  return changed;
+}
 export function isFollowerIsland(mesh, isl) { return !!mesh.follow?.size && isl.faces.every(f => mesh.follow.has(f)); }
 
 // ---------- 3. detector de problemas ----------
@@ -273,11 +290,11 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
   const group = new Int32Array(mesh.faces.length);
   mesh.faces.forEach((_, fi) => { const fl = mesh.follow?.get(fi); group[fi] = mesh.faceIsland[fl ? fl.leader : fi]; });
   const mats = [...new Set(mesh.faces.map(f => f.mat ?? 0))];
-  const ov = [], stacked = [], close = new Set();
+  const ov = [], stacked = [], close = new Set(), selfHit = new Map(), pixAll = new Map();
   for (const mat of mats) {
     const grid = new Int32Array(G * G).fill(-1), pix = new Map(), overlapPairs = new Map();
     mesh.faces.forEach((f, fi) => {
-      if ((f.mat ?? 0) !== mat) return;
+      if ((f.mat ?? 0) !== mat || mesh.follow?.has(fi)) return; // seguidora ocupa os mesmos pixels da líder
       const g = group[fi];
       for (let i = 1; i + 1 < f.t.length; i++) {
         const a = mesh.uv[f.t[0]], b = mesh.uv[f.t[i]], c = mesh.uv[f.t[i + 1]];
@@ -290,11 +307,13 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
           if (w1 < 0 || w2 < 0 || w3 < 0) continue;
           const k = y * G + x, prev = grid[k];
           pix.set(g, (pix.get(g) || 0) + 1);
+          if (prev === g) selfHit.set(g, (selfHit.get(g) || 0) + 1);
           if (prev >= 0 && prev !== g) { const key = Math.min(prev, g) + '_' + Math.max(prev, g); overlapPairs.set(key, (overlapPairs.get(key) || 0) + 1); }
           else grid[k] = g;
         }
       }
     });
+    for (const [g, n] of pix) pixAll.set(g, (pixAll.get(g) || 0) + n);
     // par quase inteiro um em cima do outro, mesmo tamanho = espelho/cópia de propósito (economia de textura)
     for (const [k, n] of overlapPairs) {
       if (n < 3) continue;
@@ -310,6 +329,9 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
       }
     }
   }
+  // ilha passando por cima dela mesma sem triângulo virado (LSCM em região que não planifica)
+  const selfOv = [...selfHit].filter(([g, n]) => n > Math.max(4, 0.02 * (pixAll.get(g) || 0))).map(([g]) => isl[g]).filter(i => i && !out.find(p => p.id === 'folded' && p.islands.includes(i)));
+  if (selfOv.length) { const fo = out.find(p => p.id === 'folded'); if (fo) fo.islands.push(...selfOv); else out.push({ id: 'folded', sev: 'erro', title: 'Ilhas dobradas', desc: 'A ilha se sobrepõe a si mesma: a textura aparece duplicada e distorcida.', islands: selfOv, fix: 'unwrap' }); }
   if (ov.length) {
     const ids = new Set(); ov.forEach(p => p.forEach(x => ids.add(x)));
     out.push({ id: 'overlap', sev: 'erro', title: 'Ilhas sobrepostas', desc: `${ov.length} par(es) de ilhas compartilhando pixels sem espelhamento intencional.`, islands: [...ids].map(i => isl[i]), fix: 'pack' });

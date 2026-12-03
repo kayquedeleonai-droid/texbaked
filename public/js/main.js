@@ -5,6 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
 import { loadModelFile, loadRoot, buildModel, classifyTexture, matchGroupToSet, CHANNELS, extractGLBTextures } from './model.js';
+import { normalMapConvention, meshNormalCheck } from './normalcheck.js';
 import { RetopoTool } from './retopo/tool.js';
 import { UVEditor, UVMesh } from './uv/editor.js';
 import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
@@ -399,7 +400,7 @@ syncAll();
 $('#segNormal').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   S.material.normalDirectX = b.dataset.v === 'dx';
-  syncAll(); changed('compose');
+  syncAll(); changed('compose'); checkNormalMaps();
 });
 $('#segUp').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.dataset.v === state.upAxis) return;
@@ -685,8 +686,10 @@ async function handleFiles(files) {
 async function openModel(file) {
   try {
     setBusy(`Lendo ${file.name}…`);
-    const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true });
+    if (file !== state.modelFile) state.normalFix = null;
+    const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true, normalFix: state.normalFix });
     setModel(m, file);
+    setTimeout(() => checkMeshNormals(m), 60);
     if (m.missingUV) {
       // sem UV: em vez de recusar, abre o editor e faz uma automática só nas partes que não têm
       setTimeout(async () => {
@@ -709,6 +712,33 @@ async function openModel(file) {
   } catch (e) {
     console.error(e); toast('Falha ao abrir o modelo: ' + e.message);
   } finally { setBusy(null); }
+}
+// faces/normais para dentro: avisa e oferece correção (recarrega o modelo invertendo o necessário)
+function checkMeshNormals(m) {
+  if (state.model !== m) return;
+  let r; try { r = meshNormalCheck(m); } catch (e) { console.warn(e); return; }
+  state.normalReport = r;
+  const info = $('#modelInfo'); info.querySelector('.nrmwarn')?.remove();
+  if (!r.windingIn && !r.normalsIn) { if (state.normalFix) info.insertAdjacentHTML('beforeend', '<span class="ok nrmwarn">✓ Normais corrigidas</span>'); return; }
+  const msg = [r.windingIn && 'faces orientadas para dentro (podem ficar invisíveis no jogo por backface culling)', r.normalsIn && 'normais do arquivo apontando para dentro (iluminação do bake invertida)'].filter(Boolean).join(' e ');
+  info.insertAdjacentHTML('beforeend', `<span class="warn nrmwarn">⚠ Detectado: ${msg}. <button class="mini" id="btnFixNormals">Corrigir normais</button></span>`);
+  $('#btnFixNormals').onclick = async () => {
+    const f = state.normalFix || {}; state.normalFix = { winding: !!f.winding !== r.windingIn, normals: !!f.normals !== r.normalsIn };
+    await openModel(state.modelFile); toast('Normais corrigidas. Exporte o OBJ corrigido pela aba UV se for usar no jogo.', 'ok');
+  };
+}
+// normal map OpenGL x DirectX: compara com a opção escolhida
+function checkNormalMaps() {
+  const el = $('#normalCheck'); if (!el) return;
+  const res = [];
+  for (const g of state.groups.values()) if (g.normal?.conv?.convention) res.push(g.normal.conv.convention);
+  if (!res.length) { el.hidden = true; return; }
+  const dx = res.filter(c => c === 'directx').length, gl = res.length - dx, det = dx > gl ? 'directx' : 'opengl';
+  const cur = S.material.normalDirectX ? 'directx' : 'opengl', name = { opengl: 'OpenGL', directx: 'DirectX' };
+  el.hidden = false;
+  if (det === cur) { el.className = 'nrmcheck ok'; el.innerHTML = `✓ Normal map detectado como ${name[det]}`; return; }
+  el.className = 'nrmcheck warn'; el.innerHTML = `⚠ O normal map parece ${name[det]} (canal verde), mas a opção está em ${name[cur]}. <button class="mini" id="btnFixNY">Usar ${name[det]}</button>`;
+  $('#btnFixNY').onclick = () => { S.material.normalDirectX = det === 'directx'; syncAll(); changed('compose'); checkNormalMaps(); };
 }
 function setModel(m, file) {
   state.model = m; state.modelFile = file; state.baked = false;
@@ -740,6 +770,7 @@ async function addTextures(files) {
     try {
       const entry = await loadTexture(f, c.channel);
       entry.directx = c.directx;
+      if (c.channel === 'normal' && entry.tex.image instanceof HTMLImageElement) { try { entry.conv = normalMapConvention(entry.tex.image); } catch (e) { console.warn(e); } }
       const key = c.prefix || '(sem nome)';
       if (!state.groups.has(key)) state.groups.set(key, {});
       const g = state.groups.get(key);
@@ -749,7 +780,7 @@ async function addTextures(files) {
   }
   setBusy(null);
   if (unknown.length) toast(`Canal não identificado: ${unknown.join(', ')}. Arraste o arquivo para o canal correspondente.`);
-  autoAssign(); renderSets(); pushTextures();
+  autoAssign(); renderSets(); pushTextures(); checkNormalMaps();
 }
 
 async function loadTexture(file, channel) {
@@ -1414,7 +1445,7 @@ const uv = new UVEditor({
   onChange: () => { $('#uvWarn').hidden = !uv.dirty; },
 });
 let uvSource = null;
-const uvState = { join: 3, angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false, autoMirror: true, minPx: 6 };
+const uvState = { prjAxis: 'auto', join: 3, angle: 66, cylinders: true, importance: 2, margin: 4, rotate: true, keep: true, placement: 'floor', wall: false, autoMirror: true, minPx: 6 };
 async function loadUVMesh() {
   const f = state.modelFile; if (!f) return false;
   if (uvSource === f && uv.mesh) return true;
@@ -1473,6 +1504,7 @@ uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
   slider(null, 'Ilha mínima', 0, 16, 1, v => v ? v + ' px' : 'desligado', { get: () => uvState.minPx, set: v => { uvState.minPx = v; uv.minPx = v; }, kind: 'view', tip: 'Tamanho mínimo, em pixels, para ilhas pequenas (parafusos, rebites) continuarem legíveis.' }),
 ].forEach(r => $('#uvHideCtl').appendChild(r));
 uv.autoMirror = uvState.autoMirror; uv.minPx = uvState.minPx;
+$('#uvProjCtl').appendChild(seg(null, 'Eixo', [['auto', 'Auto'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']], { get: () => uvState.prjAxis, set: v => uvState.prjAxis = v, kind: 'view', tip: 'Auto: normal média (planar), eixo do cilindro detectado pelas normais, ou Y (esférica)' }));
 function visOpts() {
   let front = null;
   const d = view.camera.position.clone().sub(view.controls.target);
@@ -1494,6 +1526,10 @@ function hideDir() {
   return [c.x, c.y, c.z];
 }
 const UV_ACTIONS = {
+  tube: () => uv.tubeSel(), optimize: () => uv.optimize('optimize'), relax: () => uv.optimize('relax'),
+  prjPlanar: () => uv.projectSel('planar', uvState.prjAxis), prjView: () => uv.projectSel('view'), prjBox: () => uv.projectSel('box'),
+  prjCyl: () => uv.projectSel('cylinder', uvState.prjAxis), prjSph: () => uv.projectSel('sphere', uvState.prjAxis),
+  copyUV: () => uv.copyUV(), pasteUV: () => uv.pasteUVSel(false), pasteAll: () => uv.pasteUVSel(true),
   all: () => uv.selectAll(), none: () => uv.selectNone(), loop: () => uv.selectLoop(), seams: () => uv.selectSeams(),
   cut: () => uv.markSeams(true), uncut: () => uv.markSeams(false), weld: () => uv.weld(), auto: () => uv.autoSeams(uvState.angle),
   smart: () => { uv.lastAngle = uvState.angle; const big = (uv.mesh?.faces.length || 0) > 8000; if (big) setBusy('Gerando unwrap…'); setTimeout(() => { try { uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null); } finally { if (big) setBusy(null); } }, big ? 30 : 0); },

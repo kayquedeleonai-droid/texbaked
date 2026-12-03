@@ -79,6 +79,7 @@
         <span class="lbl">Normal map</span>
         <div class="seg" id="segNormal"><button data-v="gl" class="on">OpenGL</button><button data-v="dx">DirectX</button></div>
       </div>
+      <div class="nrmcheck" id="normalCheck" hidden></div>
     </section>
 
     <section class="sec">
@@ -276,7 +277,7 @@
       <button class="bigbtn hide" data-uv="hidden" title="Analisa a visibilidade a partir do jogador e posiciona as costuras nas áreas menos vistas">Unwrap por visibilidade</button>
       <div id="uvSmartCtl"></div>
       <div id="uvHideCtl"></div>
-      <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Unwrap da seleção</button><button data-uv="unwrapAll">Unwrap completo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button></div>
+      <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Unwrap da seleção</button><button data-uv="unwrapAll">Unwrap completo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button><button data-uv="tube" title="Spline mapping: o tubo selecionado (cabo, mangueira, cano curvo, sem as tampas) vira uma faixa reta ao longo do caminho">⌇ Endireitar tubo</button></div>
     </section>
     <section class="sec">
       <h3>Validação <span class="pcount" id="uvProbCount"></span></h3>
@@ -288,6 +289,22 @@
       <p class="tip">Detecta o plano de simetria e sobrepõe as duas metades na mesma área da UV, dobrando a resolução efetiva.</p>
       <div class="info" id="uvSym" hidden></div>
       <div class="btns"><button data-uv="symfind">Detectar simetria</button><button class="red" data-uv="mirror" title="A metade negativa do eixo recebe a UV da metade positiva">⇋ Espelhar</button><button data-uv="mirror2" title="Usa a outra metade como referência">Inverter lado</button><button data-uv="unmirror">Remover espelhamento</button></div>
+    </section>
+    <section class="sec">
+      <h3>Projeção</h3>
+      <div id="uvProjCtl"></div>
+      <div class="btns"><button data-uv="prjPlanar" title="Projeção plana pela normal média (ou pelo eixo escolhido)">Planar</button><button data-uv="prjView" title="Projeção plana a partir da câmera do 3D">Pela câmera</button><button data-uv="prjBox" title="Cada face vai para o lado da caixa mais próximo da sua normal">Caixa</button><button data-uv="prjCyl" title="Envolve em volta do eixo (detectado ou escolhido)">Cilíndrica</button><button data-uv="prjSph" title="Longitude e latitude em volta do centro">Esférica</button></div>
+      <p class="tip">Aplica nas faces ou ilhas selecionadas (sem seleção: modelo inteiro).</p>
+    </section>
+    <section class="sec">
+      <h3>Distorção</h3>
+      <div class="btns"><button class="red" data-uv="optimize" title="ARAP: aproxima ângulos e áreas do 3D sem mudar as costuras (equivalente ao Optimize do Unfold3D)">Optimize</button><button data-uv="relax" title="Suaviza a distribuição dos vértices internos mantendo a borda da ilha">Relax</button></div>
+      <p class="tip">Aplica nas ilhas selecionadas (sem seleção: todas).</p>
+    </section>
+    <section class="sec">
+      <h3>Peças iguais</h3>
+      <div class="btns"><button data-uv="copyUV" title="Copia a UV da peça selecionada">Copiar UV</button><button data-uv="pasteUV" title="Cola nas peças selecionadas (mesma geometria)">Colar UV</button><button data-uv="pasteAll" title="Cola em todas as peças com a mesma geometria (parafusos, rebites, peças repetidas)">Colar em todas as iguais</button></div>
+      <p class="tip">A UV colada fica sobreposta à da origem e acompanha as edições dela.</p>
     </section>
     <section class="sec">
       <h3>Transformar ilhas</h3>

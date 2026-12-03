@@ -53,11 +53,11 @@ export function normalizeUV(root, flipV) {
   return root;
 }
 
-export async function loadModelFile(file, { upAxis = 'y', allowNoUV = false } = {}) {
-  return buildModel(await loadRoot(file), { name: file.name, upAxis, allowNoUV });
+export async function loadModelFile(file, { upAxis = 'y', allowNoUV = false, normalFix = null } = {}) {
+  return buildModel(await loadRoot(file), { name: file.name, upAxis, allowNoUV, normalFix });
 }
 
-export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = false } = {}) {
+export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = false, normalFix = null } = {}) {
   if (upAxis === 'z') root.rotation.x -= Math.PI / 2;
   root.updateMatrixWorld(true);
 
@@ -88,11 +88,11 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
       const b = buckets.get(mname);
       const end = Math.min(grp.start + grp.count, P.count);
       for (let i = grp.start; i + 2 < end; i += 3) {
-        const order = flip ? [0, 2, 1] : [0, 1, 2];
+        const order = (flip !== !!normalFix?.winding) ? [0, 2, 1] : [0, 1, 2];
         for (const k of order) {
           const j = i + k;
           v.fromBufferAttribute(P, j).applyMatrix4(obj.matrixWorld);
-          n.fromBufferAttribute(N, j).applyMatrix3(nm).normalize();
+          n.fromBufferAttribute(N, j).applyMatrix3(nm).normalize(); if (normalFix?.normals) n.negate();
           b.pos.push(v.x, v.y, v.z);
           b.nrm.push(n.x, n.y, n.z);
           b.uv.push(U ? U.getX(j) : 0, U ? U.getY(j) : 0);
@@ -119,8 +119,8 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
     tris += pos.length / 9;
     sets.push({ name: mname, geometry: geo, tris: pos.length / 9 });
   }
-  if (outside) warnings.add('Há UVs fora do quadrado 0–1: essas partes ficam fora da textura.');
-  if (root.userData.uvFixed?.wrapped) warnings.add(`${root.userData.uvFixed.wrapped} ilha(s) estavam em outro quadrado (UDIM/repetição) e foram trazidas para o 0–1 sem mudar a aparência.`);
+  if (outside) warnings.add('Há UVs fora do espaço 0–1: essas áreas ficam sem textura.');
+  if (root.userData.uvFixed?.wrapped) warnings.add(`${root.userData.uvFixed.wrapped} ilha(s) em outro tile (UDIM) foram movidas para o espaço 0–1 sem alterar a aparência.`);
 
   // geometria única com tudo, usada para projetar sombras
   const all = new Float32Array(sets.reduce((a, s) => a + s.geometry.attributes.position.array.length, 0));

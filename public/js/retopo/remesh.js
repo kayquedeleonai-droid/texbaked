@@ -4,7 +4,7 @@ import { RMesh } from './mesh.js';
 import { sub, add, mul, dot, norm, dist } from './geo.js';
 
 // todos os cruzamentos de um raio infinito (o + t·d) com a malha
-function rayAll(bvh, o, d) {
+export function rayAll(bvh, o, d) {
   const T = bvh.tri, inv = [1 / d[0], 1 / d[1], 1 / d[2]], out = [];
   const stack = [0];
   while (stack.length) {
