@@ -1694,7 +1694,7 @@ function setBusy(msg) {
 
 
 // ---------- RETOPOLOGIA ----------
-const rtState = { sharp: true, gridSpan: 0, ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, remeshFaces: 1500, levels: 1, symmetry: false, symAxis: 0, xray: false };
+const rtState = { sharp: true, gridSpan: 0, ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, remeshFaces: 1500, levels: 1, symmetry: false, symAxis: 0, xray: false, method: 'field', adaptivity: 0.35, curveAlign: 1 };
 const rt = new RetopoTool({ view, toast, onChange: st => rtStats(st) });
 Object.assign(rt.opt, rtState);
 const rtTips = {
@@ -1703,11 +1703,14 @@ const rtTips = {
   move: 'Pincel de mover: arraste para puxar os vértices dentro do círculo, com queda suave, mantendo na superfície. <kbd>Alt</kbd>+arrastar orbita a câmera.',
   ring: 'Arraste uma linha <b>atravessando</b> o braço, cano ou perna para gerar um loop em volta da seção. A <b>roda do mouse durante o arraste</b> define os segmentos. Com bridge automático, cada loop novo é conectado ao anterior. <kbd>Alt</kbd>+arrastar orbita a câmera.',
   relax: 'Pincel de relax: regulariza a distribuição dos quads mantendo os vértices na superfície. <kbd>Alt</kbd>+arrastar orbita a câmera.',
+  density: 'Pincel de densidade do remesh guiado: pinte onde quer <b>mais polígonos</b> (laranja: rosto, mãos, articulações). <b>Shift</b>+pintar pede <b>menos</b> (azul). Depois clique em <b>Gerar remesh</b>. <kbd>Alt</kbd>+arrastar orbita a câmera.',
+  guide: 'Curva-guia: desenhe linhas na superfície e os loops do remesh guiado seguem a direção delas (em volta do olho, ao longo do braço, contornando a boca). Depois clique em <b>Gerar remesh</b>. <kbd>Alt</kbd>+arrastar orbita a câmera.',
 };
 function setRtMode(m) {
   rt.mode = m; $('#rtMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
   $('#rtTip').innerHTML = rtTips[m];
-  $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring' && m !== 'stroke'; $('#rtBrushCtl').hidden = m !== 'relax' && m !== 'move';
+  $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring' && m !== 'stroke'; $('#rtBrushCtl').hidden = m !== 'relax' && m !== 'move' && m !== 'density';
+  $('#rtGuideBtns').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.rt === 'modeDensity' && m === 'density') || (b.dataset.rt === 'modeGuide' && m === 'guide')));
   $('#rtStrokeBtns').hidden = m !== 'stroke';
   if (m === 'stroke') { $('#rtRingBtns').hidden = true; [...$('#rtRingCtl').children].forEach((r, i) => r.hidden = i !== 2); } else [...$('#rtRingCtl').children].forEach(r => r.hidden = false);
   rt.pending = []; rt.refresh();
@@ -1723,12 +1726,24 @@ const rtRingRows = [
 rtRingRows.forEach(r => $('#rtRingCtl').appendChild(r));
 $('#rtTopoCtl').appendChild(slider(null, 'Grid Fill: divisões', 0, 16, 1, v => v ? v + ' × resto' : 'auto', { get: () => rt.opt.gridSpan, set: v => rt.opt.gridSpan = v, kind: 'view', tip: 'Quantos quads num dos lados do Grid Fill (o outro lado completa a borda). Auto: o mais quadrado possível.' }));
 $('#rtBrushCtl').appendChild(slider(null, 'Raio do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
+const rtRemeshTips = {
+  field: 'Guiado pela forma: os loops seguem a curvatura (em volta de braço, perna, pescoço), a malha fica mais densa onde a forma tem detalhe e obedece às curvas-guia e à densidade pintada. Ideal para personagens e formas orgânicas.',
+  grid: 'Grade: malha alinhada aos eixos principais, com quinas vivas exatas. Ideal para objetos duros (caixas, armas, peças mecânicas).',
+};
+const rtRemeshRows = [];
+function rtRemeshSync() { const f = rt.opt.method !== 'grid'; $('#rtRemeshTip').textContent = rtRemeshTips[f ? 'field' : 'grid']; rtRemeshRows.forEach(([r, only]) => { if (only) r.hidden = only !== (f ? 'field' : 'grid'); }); $('#rtGuideBtns').hidden = !f; }
+[
+  [seg(null, 'Método', [['field', 'Guiado pela forma'], ['grid', 'Grade']], { get: () => rt.opt.method || 'field', set: v => { rt.opt.method = v; rtRemeshSync(); }, kind: 'view' })],
+  [slider(null, 'Adaptação à forma', 0, 1, 0.05, v => v ? Math.round(v * 100) + '%' : 'uniforme', { get: () => rt.opt.adaptivity, set: v => rt.opt.adaptivity = v, kind: 'view', tip: 'Quanto a densidade acompanha a forma: mais polígonos onde a superfície curva (nariz, orelha, dedos, articulações) e menos nas áreas lisas. 0 = tamanho uniforme.' }), 'field'],
+  [slider(null, 'Seguir curvatura', 0, 2, 0.1, v => v ? Math.round(v * 100) + '%' : 'não', { get: () => rt.opt.curveAlign, set: v => rt.opt.curveAlign = v, kind: 'view', tip: 'Quanto os loops se alinham com as direções de curvatura (anéis em volta de membros). 0 = só o campo mais liso.' }), 'field'],
+].forEach(([r, only]) => { rtRemeshRows.push([r, only]); $('#rtRemeshCtl').appendChild(r); });
 [
   slider(null, 'Quads (alvo)', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AssaultCube, 300 a 1.500 quads costumam ser suficientes.' }),
   toggle(null, 'Manter loops desenhados', { get: () => rt.opt.keepDrawn !== false, set: v => rt.opt.keepDrawn = v, kind: 'view', tip: 'O remesh preenche só o que ainda não foi desenhado (loops de olhos, boca, articulações) e costura as bordas.' }),
-  toggle(null, 'Quinas vivas', { get: () => rt.opt.sharp, set: v => rt.opt.sharp = v, kind: 'view', tip: 'Arestas duras da referência (dobra acima de 40°) e cantos ficam exatos no remesh, com vincos na subdivisão.' }),
-  seg(null, 'Regularidade', [[0, 'Baixa'], [1, 'Média'], [2, 'Alta']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Média/Alta: gera uma base mais grossa e subdivide. Reduz polos (vértices com valência diferente de 4), com possível perda de detalhes finos.' }),
-].forEach(r => $('#rtRemeshCtl').appendChild(r));
+  toggle(null, 'Quinas vivas', { get: () => rt.opt.sharp, set: v => rt.opt.sharp = v, kind: 'view', tip: 'Arestas duras da referência (dobra acima de 40°). Grade: quinas e cantos ficam exatos, com vincos na subdivisão. Guiado pela forma: os loops correm ao longo das quinas.' }),
+  [seg(null, 'Regularidade', [[0, 'Baixa'], [1, 'Média'], [2, 'Alta']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Média/Alta: gera uma base mais grossa e subdivide. Reduz polos (vértices com valência diferente de 4), com possível perda de detalhes finos.' }), 'grid'],
+].forEach(x => { const [r, only] = Array.isArray(x) ? x : [x, null]; rtRemeshRows.push([r, only]); $('#rtRemeshCtl').appendChild(r); });
+rtRemeshSync();
 [
   toggle(null, 'Simetria', { get: () => rt.opt.symmetry, set: v => { rt.opt.symmetry = v; rt.refresh(); }, kind: 'view', tip: 'Modele apenas um lado: o outro é exibido em azul e gerado espelhado ao enviar ou exportar. Vértices próximos ao plano de simetria são fixados nele.' }),
   seg(null, 'Eixo', [[0, 'X'], [1, 'Y'], [2, 'Z']], { get: () => rt.opt.symAxis, set: v => { rt.opt.symAxis = +v; rt.refresh(); }, kind: 'view' }),
@@ -1763,6 +1778,7 @@ const RT_ACTIONS = {
   refFile: () => $('#fileRtRef').click(),
   bridge: () => rt.bridgeLast(), cap: () => rt.capLast(), chain: () => rt.newChain(), gridfill: () => rt.gridFillMarked(), subdiv: () => rt.subdivide(), shrink: () => rt.shrinkwrap(),
   strokes: () => rt.strokesToQuads(), clearStrokes: () => rt.clearStrokes(),
+  modeDensity: () => setRtMode(rt.mode === 'density' ? 'draw' : 'density'), modeGuide: () => setRtMode(rt.mode === 'guide' ? 'draw' : 'guide'), clearGuides: () => rt.clearGuides(),
   remesh: () => { if (!rt.bvh) return toast('Defina a malha de referência.'); setBusy('Gerando remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
   relaxAll: () => rt.relaxAll(), clear: () => rt.clear(),
   undo: () => rt.undoStep(-1), redo: () => rt.undoStep(1),

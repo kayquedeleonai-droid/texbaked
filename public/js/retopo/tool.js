@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { TriBVH, resample, sub, add, mul, dot, cross, norm, dist, len } from './geo.js';
 import { RMesh, alignRing } from './mesh.js';
 import { remeshQuads, relaxVerts, catmullClark, surfaceArea } from './remesh.js';
+import { remeshField } from './fieldremesh.js';
 import { edgeRing, loopPreview, insertLoop, edgeLoop, deleteLoop, slideTargets, borderLoop, bridgeLoops, gridFill, strokesToGrid, bestQuad, edgeOf } from './ops.js';
 
 export class RetopoTool {
@@ -24,6 +25,8 @@ export class RetopoTool {
     this.lastRing = null;     // para refazer o último anel com outra contagem
     this.hoverV = -1; this.hoverE = null;
     this.marked = []; this.strokes = []; this.cand = null; this.lastEv = null;
+    this.guides = [];         // curvas-guia do remesh guiado (arrays de pontos)
+    this.density = [];        // pinceladas de densidade { p, r, w }
 
     this.group = new THREE.Group(); this.group.visible = false; view.scene.add(this.group);
     this.refMat = new THREE.MeshMatcapMaterial({ matcap: makeMatcap(), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
@@ -38,7 +41,9 @@ export class RetopoTool {
     this.preview3d = lm(0xffe14d); this.preview3d.renderOrder = 7;
     this.marked3d = lm(0x2ee6ff); this.marked3d.renderOrder = 6;
     this.strokes3d = lm(0xffa21f); this.strokes3d.renderOrder = 6;
-    this.group.add(this.faces3d, this.edges3d, this.ghost3d, this.pts3d, this.cursor3d, this.preview3d, this.marked3d, this.strokes3d);
+    this.guides3d = lm(0x46e08a); this.guides3d.renderOrder = 6;
+    this.density3d = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 9, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0.55, depthTest: true })); this.density3d.renderOrder = 5;
+    this.group.add(this.faces3d, this.edges3d, this.ghost3d, this.pts3d, this.cursor3d, this.preview3d, this.marked3d, this.strokes3d, this.guides3d, this.density3d);
     this.raycaster = new THREE.Raycaster();
 
     // camada 2D por cima do 3D (elipse do anel, círculo do pincel)
@@ -58,6 +63,7 @@ export class RetopoTool {
 
   // ---------- referência ----------
   setReference(model, file = null) {
+    this.guides = []; this.density = []; this._drawGuides?.(); this._drawDensity?.();
     this.refModel = model; this.refFile = file;
     this.bvh = TriBVH.fromModel(model);
     if (this.refMesh) { this.group.remove(this.refMesh); this.refMesh.geometry.dispose(); }
@@ -172,7 +178,7 @@ export class RetopoTool {
   _hover(e) {
     if (!this.active || !this.bvh || this._dragging) return;
     this.lastEv = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey };
-    if (this.mode === 'relax' || this.mode === 'move') { const [, , x, y] = this._ndc(e); this._brush([x, y]); }
+    if (this.mode === 'relax' || this.mode === 'move' || this.mode === 'density') { const [, , x, y] = this._ndc(e); this._brush([x, y], e.shiftKey); }
     const h = this._hit(e);
     this.cursor3d.visible = !!h && this.mode === 'draw';
     if (h) { this.cursor3d.position.set(...add(h.point, mul(h.normal, this.eps * 2))); this.cursor3d.lookAt(...add(h.point, h.normal)); }
@@ -247,6 +253,8 @@ export class RetopoTool {
     if (this.mode === 'relax') return this._relaxStart(e);
     if (this.mode === 'move') return this._moveBrushStart(e);
     if (this.mode === 'stroke') return this._strokeStart(e);
+    if (this.mode === 'guide') return this._strokeStart(e, 'guides');
+    if (this.mode === 'density') return this._densityStart(e);
     this._hover(e);
     const ctrl = e.ctrlKey || e.metaKey, stop = () => { e.stopImmediatePropagation(); e.preventDefault(); };
     // Ctrl+Shift: apaga vértice, loop ou face
@@ -330,12 +338,50 @@ export class RetopoTool {
     });
   }
   // traços: desenhar linhas na superfície; Enter (ou o botão) transforma em grade de quads
-  _strokeStart(e) {
+  _strokeStart(e, target = 'strokes') {
     e.stopImmediatePropagation(); e.preventDefault();
-    const pts = []; const add1 = ev => { const h = this._hit(ev); if (h && (!pts.length || dist(pts[pts.length - 1], h.point) > this.bvh.radius * 0.004)) pts.push(h.point); this._drawStrokes(pts); };
+    const guide = target === 'guides', draw = cur => guide ? this._drawGuides(cur) : this._drawStrokes(cur);
+    const pts = []; const add1 = ev => { const h = this._hit(ev); if (h && (!pts.length || dist(pts[pts.length - 1], h.point) > this.bvh.radius * 0.004)) pts.push(h.point); draw(pts); };
     add1(e);
-    this._drag(add1, () => { if (pts.length >= 2 && dist(pts[0], pts[pts.length - 1]) > this.bvh.radius * 0.02) this.strokes.push({ pts }); this._drawStrokes(); this.onChange?.(this.stats()); });
+    this._drag(add1, () => {
+      let plen = 0; for (let k = 1; k < pts.length; k++) plen += dist(pts[k - 1], pts[k]);
+      if (pts.length >= 2 && plen > this.bvh.radius * 0.03) { if (guide) this.guides.push(pts); else this.strokes.push({ pts }); }
+      draw(null); this.onChange?.(this.stats());
+    });
   }
+  _drawGuides(cur = null) {
+    const s = [];
+    for (const g of [...this.guides, ...(cur ? [cur] : [])]) for (let k = 0; k + 1 < g.length; k++) s.push(...g[k], ...g[k + 1]);
+    setPos(this.guides3d.geometry, s);
+  }
+  // pincel de densidade: pinta onde o remesh guiado deve ficar mais denso (Shift: mais solto)
+  _brushWorld(h) {
+    const cam = this.view.camera, d = cam.position.distanceTo(new THREE.Vector3(...h.point));
+    const hpx = this.view.canvas.clientHeight || 800, fov = (cam.fov || 45) * Math.PI / 180;
+    return this.opt.brushPx * (2 * d * Math.tan(fov / 2)) / hpx;
+  }
+  _densityStart(e) {
+    e.stopImmediatePropagation(); e.preventDefault();
+    const w = e.shiftKey ? -1 : 1;
+    let last = null;
+    const paint = ev => {
+      const [, , x, y] = this._ndc(ev); this._brush([x, y], w < 0);
+      const h = this._hit(ev); if (!h) return;
+      const r = this._brushWorld(h);
+      if (last && dist(last, h.point) < r * 0.35) return;
+      this.density.push({ p: h.point, r, w }); last = h.point; this._drawDensity();
+    };
+    paint(e); this._drag(paint);
+  }
+  _drawDensity() {
+    const p = [], c = [];
+    for (const d of this.density) { p.push(...d.p); if (d.w > 0) c.push(1, 0.55, 0.12); else c.push(0.18, 0.75, 1); }
+    setPos(this.density3d.geometry, p); this.density3d.geometry.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+    // tamanho do ponto no mundo = raio da pincelada (a pintura aparece como mancha, não como pontinhos)
+    const mr = this.density.length ? this.density.reduce((s, d) => s + d.r, 0) / this.density.length : 1;
+    this.density3d.material.sizeAttenuation = true; this.density3d.material.size = mr * 1.3; this.density3d.material.opacity = 0.35;
+  }
+  clearGuides() { this.guides = []; this.density = []; this._drawGuides(); this._drawDensity(); this.onChange?.(this.stats()); }
   _drawStrokes(cur = null) {
     const s = [];
     for (const st of [...this.strokes, ...(cur ? [{ pts: cur }] : [])]) for (let k = 0; k + 1 < st.pts.length; k++) s.push(...add(st.pts[k], mul([0, 0, 0], 0)), ...st.pts[k + 1]);
@@ -645,8 +691,8 @@ export class RetopoTool {
 
   // ---------- pincel de relaxar ----------
   _brush(xy) {
-    if (!xy || (this.mode !== 'relax' && this.mode !== 'move')) { if (!this._ringDrag) this.svg.innerHTML = ''; return; }
-    const col = this.mode === 'move' ? '#ffa21f' : '#2ee6ff';
+    if (!xy || (this.mode !== 'relax' && this.mode !== 'move' && this.mode !== 'density')) { if (!this._ringDrag) this.svg.innerHTML = ''; return; }
+    const col = this.mode === 'density' ? (arguments[1] ? '#2ebfff' : '#ff8c1f') : this.mode === 'move' ? '#ffa21f' : '#2ee6ff';
     this.svg.innerHTML = `<circle cx="${xy[0]}" cy="${xy[1]}" r="${this.opt.brushPx}" fill="none" stroke="${col}" stroke-width="1.5"/><circle cx="${xy[0]}" cy="${xy[1]}" r="2" fill="${col}"/>`;
   }
   _relaxStart(e) {
@@ -673,14 +719,17 @@ export class RetopoTool {
       let L = 0, n = 0; for (const e of this.R.edges().values()) { L += dist(this.R.v[e.a], this.R.v[e.b]); n++; }
       const hd = L / (n || 1); target = Math.max(200, Math.min(20000, Math.round(surfaceArea(this.bvh) / (hd * hd))));
     }
-    const r = remeshQuads(this.bvh, { faces: target, levels: this.opt.levels, sharp: this.opt.sharp !== false, outerOnly: this.opt.outerOnly !== false });
+    const field = this.opt.method !== 'grid';
+    const r = field
+      ? remeshField(this.bvh, { faces: target, adaptivity: this.opt.adaptivity ?? 0.35, curveAlign: this.opt.curveAlign ?? 1, sharp: this.opt.sharp !== false, guides: this.guides, density: this.density, symmetry: this.opt.symmetry ? this.opt.symAxis : null })
+      : remeshQuads(this.bvh, { faces: target, levels: this.opt.levels, sharp: this.opt.sharp !== false, outerOnly: this.opt.outerOnly !== false });
     // mantém a topologia desenhada (olhos, boca, articulações) e costura o remesh em volta
     if (keep) { const k = this._mergeKeep(r.mesh); this.rings = []; this.pending = []; this.lastRing = null; this.refresh(); this.toast(`Remesh em volta da topologia desenhada: ${k.added} quads novos, ${k.stitched} borda(s) costurada(s)${k.tris ? `, ${k.tris} triângulos de transição` : ''}${k.filled ? `, ${k.filled} furo(s) fechado(s)` : ''}${k.openings ? `; ${k.openings} abertura(s) interna(s) mantida(s) (olho/boca)` : ''}${k.unmatched ? `; ${k.unmatched} peça(s) sem buraco para costurar` : ''}.`); return; }
     this.R = r.mesh; this.rings = []; this.pending = []; this.lastRing = null;
-    if (this.opt.symmetry) this.keepHalf();
+    if (this.opt.symmetry) { this.keepHalf(); if (field) this._centerSeam(); }
     this.refresh();
     const s = this.R.stats();
-    this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'}${r.snapped ? `, ${r.snapped} vértices nas quinas` : ''} (${r.ms} ms).`);
+    this.toast(`Remesh ${field ? 'guiado pela forma' : 'em grade'}: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'}${r.snapped ? `, ${r.snapped} vértices nas quinas` : ''}${field && (this.guides.length || this.density.length) ? ` (${this.guides.length} guia(s), ${this.density.length} pincelada(s) de densidade)` : ''} · ${(r.ms / 1000).toFixed(1)} s.`);
   }
   _mergeKeep(M) {
     const D = this.R;
@@ -760,6 +809,21 @@ export class RetopoTool {
     }
     const openings = drawn.length - outer.size;
     return { added, stitched, tris, unmatched: outer.size - stitched, openings, filled };
+  }
+  // depois do keepHalf num remesh guiado: a borda do meio fica em zigue-zague perto do plano; gruda no plano e solda
+  // vértices que ficaram colados, para o espelho fechar sem fresta
+  _centerSeam() {
+    const R = this.R, ax = this.opt.symAxis;
+    let L = 0, n = 0; for (const e of R.edges().values()) { L += dist(R.v[e.a], R.v[e.b]); if (++n > 3000) break; } const h = L / (n || 1);
+    const bv = new Set(); for (const e of R.boundaryEdges()) { bv.add(e.a); bv.add(e.b); }
+    const onPlane = [...bv].filter(i => Math.abs(R.v[i][ax]) < h * 1.2);
+    for (const i of onPlane) { const p = R.v[i].slice(); p[ax] = 0; const c = this.bvh.closest(p); const q = c ? c.point.slice() : p; q[ax] = 0; R.v[i] = q; }
+    // solda pares muito próximos no plano
+    for (let a = 0; a < onPlane.length; a++) for (let b = a + 1; b < onPlane.length; b++) {
+      const i = onPlane[a], j = onPlane[b]; if (!R.v[i] || !R.v[j]) continue;
+      if (dist(R.v[i], R.v[j]) < h * 0.35) R.weld(i, j);
+    }
+    R.f = R.f.map(f => f && f.length >= 3 ? f : null); R._edges = null;
   }
   // com simetria: fica só com o lado positivo (o outro é espelhado ao usar)
   keepHalf() {

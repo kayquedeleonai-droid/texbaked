@@ -12,6 +12,16 @@ Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estát
 - **Pincel de luz** (clarear/escurecer pintando no 3D), **Comparar** (cortina PBR × resultado), **cenas de luz** salvas.
 - **Projetos .texbaked** (zip com modelo, texturas, luz, pintura, histórico de versões e desfazer), **salvamento automático** no navegador e "Continuar de onde parou"; Ctrl+S, Ctrl+O, Ctrl+Z/Ctrl+Y.
 
+## Remesh guiado pela forma (03/12/2026)
+Novo método do Auto Remesh, no espírito do Instant Meshes. Fica ao lado do método em grade, que continua melhor para objetos duros.
+- **Domínio:** pele de fora da referência, sem membrana entre peças próximas (coxas, dedos).
+- **Tamanho por vértice:** curvatura + pintura de densidade (Shift pinta menos), normalizado para o alvo de quads.
+- **Campo de direção 4-RoSy:** liso, puxado pela curvatura, pelas quinas, pelas curvas-guia e pelo plano de simetria. Hierarquia de vértices juntados aos pares.
+- **Campo de posição:** grade local; extração por deslocamento inteiro entre vizinhos.
+- **Limpeza:** um vizinho por direção da cruz, pares de triângulos viram quad, faces "no ar" saem.
+- **Saída:** Catmull-Clark no fim (alvos a partir de 1.600 quads).
+- **Resultado:** cabeça do Lee com 3.000 quads tem cerca de 185 polos (a grade dava 361), com loops em volta de pescoço, crânio, boca e olhos.
+
 ## Novidades (03/12/2026): teste com personagens
 Retopologia de personagem para animação (corpo do Xbot e cabeça escaneada do Lee Perry-Smith), UV e bake de ponta a ponta. O que quebrou no teste e foi corrigido:
 - **Auto Remesh em scan com casca dupla:** o rosto do scan tem uma "máscara" fechada por cima da cabeça; o remesh ia parar na parede de dentro. Agora o sólido é preenchido a partir de fora (vazio fechado vira sólido; malha aberta cai no voto antigo) e os vértices grudam na pele de fora (raio pela normal da malha nova, não "o mais perto").

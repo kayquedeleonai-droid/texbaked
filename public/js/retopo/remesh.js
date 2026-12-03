@@ -123,7 +123,10 @@ export function snapOuter(R, bvh, h, ids = null) {
     const p = R.v[i]; if (!p || !acc[i]) continue;
     const tn = mul(norm(acc[i]), sg);
     const hit = bvh.raycast(add(p, mul(tn, h * 1.5)), mul(tn, -1), h * 3);
-    const c = hit || bvh.closest(p, h * 4);
+    const near = bvh.closest(p, h * 4);
+    // o raio de fora pode bater na peça vizinha (coxa do outro lado do vão): só vale se não for bem mais longe
+    // que o ponto mais perto
+    const c = hit && (!near || dist(hit.point, p) < dist(near.point, p) + h * 0.5) ? hit : (near || hit);
     if (c) { R.v[i] = c.point; R.n[i] = dot(c.normal, tn) < 0 ? mul(c.normal, -1) : c.normal; }
   }
 }
@@ -203,14 +206,14 @@ export function catmullClark(R, opt = null) {
   return { mesh: out, crease: nCrease, creaseV: nCreaseV, corner: nCorner };
 }
 
-function surfaceNets(bvh, { faces = 2000, relax = 10, outerOnly = true, onProgress } = {}) {
+export function surfaceNets(bvh, { faces = 2000, relax = 10, outerOnly = true, maxCells = 220, onProgress } = {}) {
   const t0 = performance.now();
   const A = surfaceArea(bvh);
   const B = bvh.nodes[0].box;
   let h = Math.sqrt(1.15 * A / faces);
   const ext = [B[3] - B[0], B[4] - B[1], B[5] - B[2]];
   // limita a grade (memória e tempo)
-  while (Math.max(...ext) / h > 220) h *= 1.1;
+  while (Math.max(...ext) / h > maxCells) h *= 1.1;
   const org = [B[0] - h * 1.5 + h * 0.013, B[1] - h * 1.5 + h * 0.017, B[2] - h * 1.5 + h * 0.011]; // desvio pequeno: evita raio passando exato em vértice
   const N = ext.map(e => Math.ceil(e / h) + 4);
   const [nx, ny, nz] = N, id3 = (i, j, k) => (k * ny + j) * nx + i;
@@ -321,7 +324,8 @@ export function relaxVerts(R, bvh, ids, { strength = 0.5, iters = 2, keepBorder 
     }
     // volta para a superfície pela própria normal (de fora para dentro), não pelo mais perto: não pula de casca
     for (const [i, q, L] of upd) {
-      const n = R.n[i], c = (n && bvh.raycast(add(q, mul(n, L)), mul(n, -1), L * 2)) || bvh.closest(q);
+      const n = R.n[i], hit = n && bvh.raycast(add(q, mul(n, L)), mul(n, -1), L * 2), near = bvh.closest(q);
+      const c = hit && (!near || dist(hit.point, q) < dist(near.point, q) + L * 0.3) ? hit : (near || hit);
       if (c) { R.v[i] = c.point; R.n[i] = n && dot(c.normal, n) < 0 ? mul(c.normal, -1) : c.normal; }
     }
   }
