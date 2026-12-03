@@ -39,7 +39,7 @@ const HDRIS = [
 ];
 
 const PRESETS = [
-  { name: 'Neutra AC', color: '#d9d4c8', tip: 'Luz de cima, suave. Boa para qualquer modelo que gira no mapa.',
+  { name: 'Neutra AC', color: '#d9d4c8', tip: 'Luz superior difusa, indicada para modelos que giram no mapa.',
     s: { sky: { enabled: true, mode: 'gradient', intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a' }, sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6 } } },
   { name: 'Sol forte', color: '#ffd27a', tip: 'Sol de meio de tarde com sombra marcada.',
     s: { sky: { enabled: true, mode: 'gradient', intensity: 0.8, skyColor: '#a9c4e4', groundColor: '#5a5044' }, sun: { enabled: true, color: '#fff0d2', intensity: 2.8, azimuth: 40, elevation: 48, softness: 2 } } },
@@ -180,15 +180,15 @@ mount($('#ctlHdriSl'), [
   toggle('sky.hdriBackground', 'Mostrar no fundo', { kind: 'view', after: applyHdriView }),
 ]);
 mount($('#ctlAO'), [
-  slider('sky.aoDistance', 'Alcance do AO', 0, 2, 0.01, v => v === 0 ? 'todo' : f2(v), { def: 0, tip: 'Até onde uma parte escurece a outra (em raios do modelo). 0 = sem limite.' }),
+  slider('sky.aoDistance', 'Alcance do AO', 0, 2, 0.01, v => v === 0 ? 'todo' : f2(v), { def: 0, tip: 'Distância máxima da oclusão (em raios do modelo). 0 = sem limite.' }),
 ]);
 mount($('#ctlHigh'), [
-  slider('high.cage', 'Distância', 0.002, 0.15, 0.001, v => (v * 100).toFixed(1) + '%', { def: 0.02, tip: 'Até onde o low procura a superfície do high (em % do tamanho do modelo). Aumente se aparecerem buracos.' }),
+  slider('high.cage', 'Distância', 0.002, 0.15, 0.001, v => (v * 100).toFixed(1) + '%', { def: 0.02, tip: 'Distância de projeção do low até o high (em % do tamanho do modelo). Aumente se surgirem falhas.' }),
   slider('high.strength', 'Força do relevo', 0, 2, 0.05, f2, { ...C, def: 1 }),
-  toggle('high.light', 'Sombra e AO do high', { tip: 'A luz é calculada na geometria detalhada: parafusos e sulcos fazem sombra de verdade' }),
+  toggle('high.light', 'Sombra e AO do high', { tip: 'A iluminação é calculada na geometria do high poly: parafusos e sulcos projetam sombra real' }),
 ]);
 mount($('#ctlGI'), [
-  slider('gi.intensity', 'Intensidade', 0, 2.5, 0.05, f2, { def: 1, tip: 'Quanto a luz quica entre as partes do modelo' }),
+  slider('gi.intensity', 'Intensidade', 0, 2.5, 0.05, f2, { def: 1, tip: 'Intensidade da luz indireta entre as superfícies do modelo' }),
 ]);
 mount($('#ctlMaterial'), [
   slider('material.normalStrength', 'Força do normal', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Quanto o relevo do normal map aparece' }),
@@ -201,7 +201,7 @@ mount($('#ctlMaterial'), [
 mount($('#ctlMetal'), [
   seg('metal.env', 'Reflexo', [['studio', 'Estúdio', 'Caixas de luz e horizonte: metal polido de vitrine'], ['sky', 'Ambiente', 'Reflete o céu/HDRI da cena']], C),
   slider('metal.reflection', 'Força do reflexo', 0, 2.5, 0.05, f2, { ...C, def: 1 }),
-  slider('metal.contrast', 'Contraste do reflexo', 0.5, 2.5, 0.05, f2, { ...C, def: 1, tip: 'Mais alto = metal mais "cromado", com claro e escuro marcados' }),
+  slider('metal.contrast', 'Contraste do reflexo', 0.5, 2.5, 0.05, f2, { ...C, def: 1, tip: 'Valores altos produzem aspecto cromado, com contraste acentuado' }),
   slider('metal.edges', 'Brilho nas bordas', 0, 2, 0.05, f2, { ...C, def: 0.5, tip: 'Quinas e chanfros pegam luz (usa a curvatura do normal map)' }),
   slider('metal.cavity', 'Cavidades', 0, 1, 0.05, pc, { ...C, def: 0.4, tip: 'Escurece frestas e sulcos' }),
   toggle('metal.useView', 'Câmera virtual', { ...C, tip: 'Reflexo e brilho calculados como se o jogador olhasse desta direção' }),
@@ -222,7 +222,7 @@ mount($('#ctlStyle'), [
   color('style.lightColor', 'Cor da luz', C),
   slider('style.brush', 'Pinceladas', 0, 1.5, 0.01, pc, { ...C, def: 0.5, tip: 'Só no estilo Pintado' }),
   slider('style.outline', 'Contorno', 0, 1, 0.01, pc, { ...C, def: 0.5, tip: 'Escurece cavidades e quinas (Pintado e Toon)' }),
-  slider('style.levels', 'Cores por canal', 4, 64, 1, v => v, { ...C, def: 24, tip: 'Retrô: menos cores = mais "anos 2000"' }),
+  slider('style.levels', 'Cores por canal', 4, 64, 1, v => v, { ...C, def: 24, tip: 'Retrô: níveis de cor por canal (posterização)' }),
   toggle('style.dither', 'Pontilhado', { ...C, tip: 'Retrô: pontilhado ordenado (Bayer) entre as cores' }),
 ]);
 mount($('#ctlOutput'), [
@@ -265,7 +265,7 @@ $('#btnHdriLoad').addEventListener('click', () => {
       const tex = await parseHdr(buf, f.name);
       const id = 'custom:' + f.name; hdrCache.set(id, tex); hdrBytes.set(id, { name: f.name, bytes: new Uint8Array(buf) }); S.sky.hdri = id; fillHdriSelect();
       await ensureHdri(); changed();
-    } catch (e) { toast('Não consegui ler o HDRI: ' + e.message); }
+    } catch (e) { toast('Falha ao ler o HDRI: ' + e.message); }
   };
   inp.click();
 });
@@ -290,7 +290,7 @@ async function ensureHdri() {
       try {
         const r = await fetch(`hdri/${id}_1k.hdr`); if (!r.ok) throw new Error(r.status);
         hdrCache.set(id, await parseHdr(await r.arrayBuffer(), id + '.hdr'));
-      } catch (e) { toast('Não consegui carregar o HDRI.'); return; }
+      } catch (e) { toast('Falha ao carregar o HDRI.'); return; }
       finally { hdrLoading = null; }
     }
   }
@@ -606,7 +606,7 @@ function updateDownloads() {
   const box = $('#downloads'); box.innerHTML = '';
   if (!state.model) return;
   if (!state.baked) {
-    if (baker.outputs.some(Boolean)) box.innerHTML = `<div class="empty-pt">A prévia mostra o resultado em baixa qualidade. Aperte <b>BAKE</b> para gerar a textura em ${S.output.res >= 1024 ? (S.output.res / 1024) + 'K' : S.output.res}.</div>`;
+    if (baker.outputs.some(Boolean)) box.innerHTML = `<div class="empty-pt">A prévia mostra o resultado em baixa qualidade. Execute o <b>BAKE</b> para gerar a textura em ${S.output.res >= 1024 ? (S.output.res / 1024) + 'K' : S.output.res}.</div>`;
     return;
   }
   const ext = S.output.format === 'jpg' ? 'jpg' : 'png';
@@ -697,17 +697,17 @@ async function openModel(file) {
         const all = uv.sel.faces.size === msh.faces.length;
         if (all) uv.sel.faces.clear();
         uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null);
-        toast(`${all ? 'O modelo não tinha UV' : m.missingUV + ' parte(s) não tinham UV'}: fiz uma abertura automática. Confira e clique em "Usar esta UV".`);
+        toast(`${all ? 'Modelo sem UV' : m.missingUV + ' malha(s) sem UV'}: unwrap automático gerado. Revise e clique em "Aplicar UV".`);
       }, 50);
     }
     const names = [...state.groups.keys()];
     if (!names.length || !m.sets.some(st => matchGroupToSet(names, st.name))) {
-      setBusy('Tirando as texturas de dentro do GLB…');
+      setBusy('Importando texturas do GLB…');
       const tex = await extractGLBTextures(file).catch(e => (console.warn(e), []));
-      if (tex.length) { for (const g of state.groups.values()) for (const e of Object.values(g)) disposeEntry(e); state.groups.clear(); state.assign = []; await addTextures(tex); toast(`Usei as ${tex.length} texturas que vieram dentro do ${file.name}. Se trouxer as do Painter, elas substituem.`); }
+      if (tex.length) { for (const g of state.groups.values()) for (const e of Object.values(g)) disposeEntry(e); state.groups.clear(); state.assign = []; await addTextures(tex); toast(`${tex.length} texturas importadas de ${file.name}. Texturas do Painter importadas depois têm prioridade.`); }
     }
   } catch (e) {
-    console.error(e); toast('Não consegui abrir o modelo: ' + e.message);
+    console.error(e); toast('Falha ao abrir o modelo: ' + e.message);
   } finally { setBusy(null); }
 }
 function setModel(m, file) {
@@ -722,7 +722,7 @@ function setModel(m, file) {
   const info = $('#modelInfo'); info.hidden = false;
   info.innerHTML = `<b>${esc(file.name)}</b><br>${m.tris.toLocaleString('pt-BR')} triângulos · ${m.sets.length} ${m.sets.length > 1 ? 'materiais (texture sets)' : 'material'}` +
     m.warnings.map(w => `<span class="warn">⚠ ${esc(w)}</span>`).join('') +
-    (m.tris > 20000 ? `<span class="warn">⚠ ${Math.round(m.tris / 1000)} mil triângulos é muito para o AC (modelos do jogo costumam ter até uns 3 mil). Se este for o modelo detalhado, use ele em <b>High poly</b> e carregue o low poly aqui.</span>` : '');
+    (m.tris > 20000 ? `<span class="warn">⚠ ${Math.round(m.tris / 1000)} mil triângulos excede o padrão do AssaultCube (até cerca de 3 mil). Se esta for a malha de alta resolução, use-a como <b>High poly</b> ou gere a retopologia.</span>` : '');
   $('#stModel').innerHTML = `Modelo: <b>${esc(file.name)}</b> · ${m.tris.toLocaleString('pt-BR')} tri`;
   $('#barInfo').textContent = `${file.name} · ${m.sets.map(s => s.name).join(', ')}`;
   renderSets(); updateDownloads(); changed();
@@ -745,10 +745,10 @@ async function addTextures(files) {
       const g = state.groups.get(key);
       if (g[c.channel]) disposeEntry(g[c.channel]);
       g[c.channel] = entry;
-    } catch (e) { console.error(e); toast(`Não consegui ler ${f.name}`); }
+    } catch (e) { console.error(e); toast(`Falha ao ler ${f.name}`); }
   }
   setBusy(null);
-  if (unknown.length) toast(`Não reconheci o canal de: ${unknown.join(', ')}. Arraste para o quadrinho certo.`);
+  if (unknown.length) toast(`Canal não identificado: ${unknown.join(', ')}. Arraste o arquivo para o canal correspondente.`);
   autoAssign(); renderSets(); pushTextures();
 }
 
@@ -875,7 +875,7 @@ async function loadDemo() {
     state.groups.clear(); state.assign = []; state.overrides = [];
     state.upAxis = 'y'; $('#segUp').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === 'y'));
     await handleFiles(files);
-  } catch (e) { toast('Não consegui carregar o exemplo: ' + e.message); }
+  } catch (e) { toast('Falha ao carregar o exemplo: ' + e.message); }
   finally { setBusy(null); }
 }
 $('#btnDemo').addEventListener('click', loadDemo);
@@ -909,7 +909,7 @@ async function linkConnect(prefer, quiet = false) {
     } catch {}
   }
   setLinkUI('', 'Desconectado');
-  if (!quiet) toast('Não achei o TexBaked Link. Abra o Painter com o plugin ativo (veja a Ajuda).');
+  if (!quiet) toast('TexBaked Link não encontrado. Abra o Painter com o plugin ativo (consulte a Ajuda).');
   return false;
 }
 function linkDisconnect() {
@@ -932,7 +932,7 @@ async function linkPoll() {
     else setLinkUI('on', `${j.project || 'Conectado'} · porta ${link.port}${j.version ? '' : ' · aguardando envio'}`);
   } catch {
     if (++link.fails >= 3) { setLinkUI('busy', 'Sem resposta do Painter… tentando de novo'); }
-    if (link.fails >= 10) { linkDisconnect(); toast('O Painter parou de responder. Conecte de novo quando ele estiver aberto.'); }
+    if (link.fails >= 10) { linkDisconnect(); toast('O Painter não está respondendo. Reconecte quando ele estiver aberto.'); }
   }
 }
 async function linkReceive(j) {
@@ -978,7 +978,7 @@ async function linkSaveAll() {
       saved.push(j.path);
     }
     toast(`Salvo: ${saved.join(', ')}`, 'ok');
-  } catch (e) { toast('Não consegui salvar pelo Painter: ' + e.message); }
+  } catch (e) { toast('Falha ao salvar pelo Painter: ' + e.message); }
 }
 $('#btnLink').addEventListener('click', () => link.port ? linkDisconnect() : linkConnect());
 $('#chkAutoBake').addEventListener('change', e => { try { localStorage.setItem('texbaked:autobake', e.target.checked ? '1' : '0'); } catch {} });
@@ -1001,7 +1001,7 @@ async function openHigh(file) {
       (state.model && m.bounds.center.distanceTo(state.model.bounds.center) > state.model.bounds.radius * 0.2 ? '<span class="warn">⚠ Está longe do low poly: exporte os dois na mesma posição.</span>' : '');
     changed();
     toast(`High poly carregado: ${m.tris.toLocaleString('pt-BR')} triângulos.`, 'ok');
-  } catch (e) { console.error(e); toast('Não consegui abrir o high poly: ' + e.message); }
+  } catch (e) { console.error(e); toast('Falha ao abrir o high poly: ' + e.message); }
   finally { setBusy(null); }
 }
 $('#fileHigh').addEventListener('change', e => { const f = e.target.files[0]; if (f) openHigh(f); e.target.value = ''; });
@@ -1064,7 +1064,7 @@ async function saveProjectFile() {
     await recent.put({ id: proj.id, name: proj.name, modified: Date.now(), thumb: proj.thumb, bytes });
     const el = $('#projSaved'); el.textContent = 'salvo ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); el.className = 'saved';
     toast(`Projeto salvo: ${(bytes.byteLength / 1048576).toFixed(1)} MB`, 'ok');
-  } catch (e) { console.error(e); toast('Não consegui salvar: ' + e.message); }
+  } catch (e) { console.error(e); toast('Falha ao salvar: ' + e.message); }
   finally { setBusy(null); }
 }
 async function openProjectBytes(bytes, { id } = {}) {
@@ -1119,7 +1119,7 @@ async function openProjectBytes(bytes, { id } = {}) {
     changed();
     const el = $('#projSaved'); el.textContent = 'aberto'; el.className = 'saved';
     toast(`Projeto "${proj.name}" aberto${proj.versions.length ? ` · ${proj.versions.length} versões no histórico` : ''}.`, 'ok');
-  } catch (e) { console.error(e); toast('Não consegui abrir o projeto: ' + e.message); }
+  } catch (e) { console.error(e); toast('Falha ao abrir o projeto: ' + e.message); }
   finally { proj.loading = false; setBusy(null); }
 }
 function pickProject() {
@@ -1164,7 +1164,7 @@ function renderVersions() {
     const n = proj.versions.length - i;
     const url = v.thumb ? URL.createObjectURL(new Blob([v.thumb], { type: 'image/jpeg' })) : '';
     d.innerHTML = `<img alt="" src="${url}"><div class="vt"><b>Versão ${n}${i === 0 ? ' · atual' : ''}</b>${new Date(v.meta.date).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}<br>${v.meta.res}px · ${QN[v.meta.quality] || ''} · ${v.meta.samples || ''} amostras</div><div class="vb"><button class="mini use" title="Volta a luz e as opções desta versão">Usar esta luz</button><button class="mini dl">Baixar</button><button class="mini del" title="Apagar versão">✕</button></div>`;
-    d.querySelector('.use').addEventListener('click', async () => { await applyScene(v.meta.settings); $('#history').close(); toast(`Luz da versão ${n} aplicada. Aperte BAKE para gerar de novo.`); });
+    d.querySelector('.use').addEventListener('click', async () => { await applyScene(v.meta.settings); $('#history').close(); toast(`Iluminação da versão ${n} restaurada. Execute o BAKE para gerar novamente.`); });
     d.querySelector('.dl').addEventListener('click', () => {
       if (v.images.length === 1) saveBlob(new Blob([v.images[0].bytes], { type: 'image/png' }), v.images[0].name.replace(/(\.png)$/, `_v${n}$1`));
       else { const files = {}; v.images.forEach(im => { files[im.name] = [im.bytes, { level: 0 }]; }); saveBlob(new Blob([zipSync(files)], { type: 'application/zip' }), `${proj.name}_v${n}.zip`); }
@@ -1272,8 +1272,8 @@ async function openMap(file) {
     }
     placeModel(sx, sy);
     frameMap(); playerView();
-    toast(`Mapa "${map.title || file.name}" aberto. Clique no chão para mudar o modelo de lugar.`, 'ok');
-  } catch (e) { console.error(e); toast('Não consegui abrir o mapa: ' + e.message); }
+    toast(`Mapa "${map.title || file.name}" carregado. Clique no piso para reposicionar o modelo.`, 'ok');
+  } catch (e) { console.error(e); toast('Falha ao abrir o mapa: ' + e.message); }
   finally { setBusy(null); }
 }
 function floorAt(x, y) {
@@ -1389,7 +1389,7 @@ $('#mapPanel').addEventListener('click', e => {
     rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), view.camera);
     const hit = rc.intersectObject(mp.mesh, false)[0];
     if (hit && hit.face && hit.face.normal.y > 0.5) { placeModel(hit.point.x, hit.point.z); orbitModel(); }
-    else if (hit) toast('Clique no chão (superfície de cima).');
+    else if (hit) toast('Clique no piso (superfície superior).');
   });
 }
 let savedCam = null;
@@ -1427,7 +1427,7 @@ async function loadUVMesh() {
     } else mesh = UVMesh.fromObject3D(await loadRoot(f), state.upAxis);
     uv.load(mesh); uvSource = f;
     return true;
-  } catch (e) { console.error(e); toast('Não consegui preparar a malha: ' + e.message); return false; }
+  } catch (e) { console.error(e); toast('Falha ao preparar a malha: ' + e.message); return false; }
   finally { setBusy(null); }
 }
 async function setWorkspace(ws) {
@@ -1460,17 +1460,17 @@ $('#ws').addEventListener('click', e => { const b = e.target.closest('button'); 
 
 // controles do painel de UV
 const uvRows = [
-  slider(null, 'Ângulo', 20, 89, 1, deg, { get: () => uvState.angle, set: v => uvState.angle = v, kind: 'view', tip: 'Faces que dobram mais que isso viram ilhas separadas' }),
-  toggle(null, 'Cilindros inteiros', { get: () => uvState.cylinders, set: v => uvState.cylinders = v, kind: 'view', tip: 'Acha canos e barris e abre como um retângulo só, com a costura escondida' }),
-  slider(null, 'Juntar ilhas', 0, 10, 1, v => v == 0 ? 'não' : v <= 3 ? 'pouco' : v <= 6 ? 'médio' : 'muito', { get: () => uvState.join, set: v => { uvState.join = v; uv.maxStretch = v ? 1.03 + v * 0.035 : 0; }, kind: 'view', tip: 'Mais = menos ilhas e menos costura, aceitando um pouco de esticado. Menos = cada pedaço sem distorção.' }),
+  slider(null, 'Ângulo de costura', 20, 89, 1, deg, { get: () => uvState.angle, set: v => uvState.angle = v, kind: 'view', tip: 'Arestas com dobra acima deste ângulo viram costura' }),
+  toggle(null, 'Detectar cilindros', { get: () => uvState.cylinders, set: v => uvState.cylinders = v, kind: 'view', tip: 'Identifica canos e cilindros e os abre como um único retângulo, com a costura no lado menos visível' }),
+  slider(null, 'Mesclar ilhas', 0, 10, 1, v => v == 0 ? 'desligado' : v <= 3 ? 'baixo' : v <= 6 ? 'médio' : 'alto', { get: () => uvState.join, set: v => { uvState.join = v; uv.maxStretch = v ? 1.03 + v * 0.035 : 0; }, kind: 'view', tip: 'Alto: menos ilhas e costuras, com distorção moderada. Baixo: ilhas menores com distorção mínima.' }),
 ];
 uv.maxStretch = 1.03 + uvState.join * 0.035;
 uvRows.forEach(r => $('#uvSmartCtl').appendChild(r));
 [
-  seg(null, 'O modelo fica', [['floor', 'No chão'], ['eye', 'Altura do olho'], ['high', 'No alto'], ['fps', 'Arma na mão']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'De onde o jogador costuma olhar para ele. Arma na mão: gire o 3D até ver a arma como na tela do jogo (1ª pessoa); o que aparece ganha mais pixels e as costuras vão para o lado que nunca aparece.' }),
-  toggle(null, 'Encostado na parede', { get: () => uvState.wall, set: v => { uvState.wall = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'Só a frente aparece. A frente é o lado para onde a câmera do 3D está olhando agora.' }),
-  toggle(null, 'Espelhar sozinho', { get: () => uvState.autoMirror, set: v => { uvState.autoMirror = v; uv.autoMirror = v; }, kind: 'view', tip: 'Se o modelo for 95% simétrico ou mais, as duas metades passam a dividir a mesma UV depois de abrir (o dobro de nitidez). Desfazer volta.' }),
-  slider(null, 'Peça mínima', 0, 16, 1, v => v ? v + ' px' : 'livre', { get: () => uvState.minPx, set: v => { uvState.minPx = v; uv.minPx = v; }, kind: 'view', tip: 'Parafusos e detalhes pequenos ganham pelo menos esse tamanho na textura para não virarem um borrão.' }),
+  seg(null, 'Posição no jogo', [['floor', 'Piso'], ['eye', 'Altura do olho'], ['high', 'Elevado'], ['fps', 'Arma (1ª pessoa)']], { get: () => uvState.placement, set: v => { uvState.placement = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'Ponto de vista predominante do jogador. Arma (1ª pessoa): posicione a câmera do 3D como na tela do jogo; as áreas visíveis recebem mais resolução e as costuras vão para o lado oculto.' }),
+  toggle(null, 'Junto à parede', { get: () => uvState.wall, set: v => { uvState.wall = v; uv.vis = null; if (uv.show === 'visibility') uv.refresh(); }, kind: 'view', tip: 'Somente a frente fica visível. A frente é definida pela direção atual da câmera do 3D.' }),
+  toggle(null, 'Espelhamento automático', { get: () => uvState.autoMirror, set: v => { uvState.autoMirror = v; uv.autoMirror = v; }, kind: 'view', tip: 'Com simetria de 95% ou mais, as duas metades passam a compartilhar a mesma área da UV após o unwrap (resolução efetiva dobrada).' }),
+  slider(null, 'Ilha mínima', 0, 16, 1, v => v ? v + ' px' : 'desligado', { get: () => uvState.minPx, set: v => { uvState.minPx = v; uv.minPx = v; }, kind: 'view', tip: 'Tamanho mínimo, em pixels, para ilhas pequenas (parafusos, rebites) continuarem legíveis.' }),
 ].forEach(r => $('#uvHideCtl').appendChild(r));
 uv.autoMirror = uvState.autoMirror; uv.minPx = uvState.minPx;
 function visOpts() {
@@ -1481,10 +1481,10 @@ function visOpts() {
   return { placement: uvState.placement, front };
 }
 const packRows = [
-  slider(null, 'Importância', 0.25, 4, 0.25, v => v + '×', { get: () => uvState.importance, set: v => uvState.importance = v, kind: 'view', tip: 'Peças que mais aparecem: 2× = o dobro de pixels por metro' }),
-  slider(null, 'Margem', 0, 32, 1, px, { get: () => uvState.margin, set: v => { uvState.margin = v; uv.marginPx = v; }, kind: 'view', tip: 'Espaço entre as ilhas, em pixels da textura' }),
-  toggle(null, 'Girar ilhas', { get: () => uvState.rotate, set: v => { uvState.rotate = v; uv.allowRotate = v; }, kind: 'view' }),
-  toggle(null, 'Densidade igual', { get: () => uvState.keep, set: v => { uvState.keep = v; uv.keepDensity = v; }, kind: 'view', tip: 'Todas as ilhas com os mesmos pixels por metro (vezes a importância)' }),
+  slider(null, 'Peso de texel', 0.25, 4, 0.25, v => v + '×', { get: () => uvState.importance, set: v => uvState.importance = v, kind: 'view', tip: 'Multiplicador de densidade para as partes mais visíveis: 2× = o dobro de pixels por metro' }),
+  slider(null, 'Margem', 0, 32, 1, px, { get: () => uvState.margin, set: v => { uvState.margin = v; uv.marginPx = v; }, kind: 'view', tip: 'Espaçamento entre ilhas, em pixels da textura' }),
+  toggle(null, 'Permitir rotação', { get: () => uvState.rotate, set: v => { uvState.rotate = v; uv.allowRotate = v; }, kind: 'view' }),
+  toggle(null, 'Manter densidade', { get: () => uvState.keep, set: v => { uvState.keep = v; uv.keepDensity = v; }, kind: 'view', tip: 'Mesma densidade de texel em todas as ilhas, multiplicada pelo peso' }),
 ];
 packRows.forEach(r => $('#uvPackCtl').appendChild(r));
 uv.marginPx = uvState.margin; uv.allowRotate = uvState.rotate; uv.keepDensity = uvState.keep;
@@ -1496,8 +1496,8 @@ function hideDir() {
 const UV_ACTIONS = {
   all: () => uv.selectAll(), none: () => uv.selectNone(), loop: () => uv.selectLoop(), seams: () => uv.selectSeams(),
   cut: () => uv.markSeams(true), uncut: () => uv.markSeams(false), weld: () => uv.weld(), auto: () => uv.autoSeams(uvState.angle),
-  smart: () => { uv.lastAngle = uvState.angle; const big = (uv.mesh?.faces.length || 0) > 8000; if (big) setBusy('Abrindo a UV…'); setTimeout(() => { try { uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null); } finally { if (big) setBusy(null); } }, big ? 30 : 0); },
-  hidden: () => { uv.lastAngle = uvState.angle; setBusy('Calculando o que o jogador vê…'); setTimeout(() => { try { uv.hiddenUnwrap(uvState.angle, visOpts(), uvState.cylinders); } finally { setBusy(null); } }, 30); },
+  smart: () => { uv.lastAngle = uvState.angle; const big = (uv.mesh?.faces.length || 0) > 8000; if (big) setBusy('Gerando unwrap…'); setTimeout(() => { try { uv.smart(uvState.angle, uvState.cylinders ? hideDir() : null); } finally { if (big) setBusy(null); } }, big ? 30 : 0); },
+  hidden: () => { uv.lastAngle = uvState.angle; setBusy('Calculando visibilidade…'); setTimeout(() => { try { uv.hiddenUnwrap(uvState.angle, visOpts(), uvState.cylinders); } finally { setBusy(null); } }, 30); },
   fixall: () => uv.fixAll(),
   symfind: () => showSym(uv.detectMirror()),
   mirror: () => { uv.sym || showSym(uv.detectMirror()); uv.mirror(1); },
@@ -1526,19 +1526,19 @@ function showSym(s) {
   const el = $('#uvSym'); el.hidden = false;
   if (!s) { el.textContent = 'Sem malha.'; return; }
   const ok = s.score >= 0.6;
-  el.innerHTML = `${ok ? '✓' : '✗'} Simetria no eixo <b>${'XYZ'[s.axis]}</b>: <b>${Math.round(s.score * 100)}%</b> dos vértices têm par.${ok ? '' : '<span class="warn">Pouca simetria: espelhar não compensa.</span>'}`;
+  el.innerHTML = `${ok ? '✓' : '✗'} Simetria no eixo <b>${'XYZ'[s.axis]}</b>: <b>${Math.round(s.score * 100)}%</b> dos vértices com correspondente.${ok ? '' : '<span class="warn">Simetria insuficiente para espelhamento.</span>'}`;
   return s;
 }
 uv.onModeChange = v => setUVMode(v);
 uv.onProblems = list => {
   const box = $('#uvProblems'); box.innerHTML = '';
   const errs = list.filter(p => p.sev === 'erro').length; list = list.slice().sort((a, b) => ({ erro: 0, aviso: 1, info: 2 }[a.sev] - { erro: 0, aviso: 1, info: 2 }[b.sev]));
-  const pc = $('#uvProbCount'); pc.textContent = list.length ? `${list.length} (${errs} erro${errs === 1 ? '' : 's'})` : 'tudo certo'; pc.className = 'pcount ' + (errs ? 'bad' : list.length ? '' : 'ok');
-  if (!list.length) { box.innerHTML = '<div class="prob ok"><b>✓ Nenhum problema</b><small>Nada fora do quadrado, sobreposto, virado, dobrado ou minúsculo.</small></div>'; return; }
+  const pc = $('#uvProbCount'); pc.textContent = list.length ? `${list.length} (${errs} erro${errs === 1 ? '' : 's'})` : 'OK'; pc.className = 'pcount ' + (errs ? 'bad' : list.length ? '' : 'ok');
+  if (!list.length) { box.innerHTML = '<div class="prob ok"><b>✓ Nenhum problema</b><small>Sem ilhas fora do espaço 0–1, sobrepostas, invertidas, dobradas ou abaixo do tamanho mínimo.</small></div>'; return; }
   for (const p of list) {
     const d = document.createElement('div'); d.className = 'prob ' + p.sev;
     const n = p.edges ? p.edges.length + ' arestas' : p.islands?.length ? p.islands.length + ' ilha(s)' : '';
-    d.innerHTML = `<b>${p.sev === 'erro' ? '⛔' : p.sev === 'info' ? 'ℹ' : '⚠'} ${esc(p.title)}${n ? ` · ${n}` : ''}</b><small>${esc(p.desc)}</small><div class="pb">${(p.islands?.length || p.edges || p.faces) ? '<button class="show">Mostrar</button>' : ''}<button class="fix">${p.fix === 'unstack' ? 'Separar' : 'Consertar'}</button></div>`;
+    d.innerHTML = `<b>${p.sev === 'erro' ? '⛔' : p.sev === 'info' ? 'ℹ' : '⚠'} ${esc(p.title)}${n ? ` · ${n}` : ''}</b><small>${esc(p.desc)}</small><div class="pb">${(p.islands?.length || p.edges || p.faces) ? '<button class="show">Localizar</button>' : ''}<button class="fix">${p.fix === 'unstack' ? 'Separar' : 'Corrigir'}</button></div>`;
     d.querySelector('.show')?.addEventListener('click', () => uv.showProblem(p));
     d.querySelector('.fix').addEventListener('click', () => { if (p.fix === 'hide') UV_ACTIONS.hidden(); else uv.fixProblem(p); });
     box.appendChild(d);
@@ -1548,11 +1548,11 @@ uv.onStats = st => {
   if (!st) return;
   const pc = v => (v * 100).toFixed(1) + '%';
   $('#uvStats').innerHTML = `<span>Ilhas: <b>${st.islands}</b></span><span>Faces: <b>${st.faces}</b> (${st.quads} quads)</span>
-    <span>Costuras: <b>${st.seams}</b></span><span>Uso da textura: <b>${pc(st.coverage)}</b></span>
-    <span>Densidade: <b>${Math.round(st.density)} px/m</b></span><span class="${st.spread > 1.15 ? 'bad' : ''}">Variação: <b>${st.spread.toFixed(2)}×</b></span>
-    <span class="${st.inside ? '' : 'bad'}">${st.inside ? 'Tudo dentro do quadrado' : '⚠ Ilhas fora do quadrado'}</span><span class="${st.flipped ? 'bad' : ''}">${st.flipped ? `⚠ ${st.flipped} faces viradas` : 'Nenhuma face virada'}</span>
+    <span>Costuras: <b>${st.seams}</b></span><span>Aproveitamento: <b>${pc(st.coverage)}</b></span>
+    <span>Densidade de texel: <b>${Math.round(st.density)} px/m</b></span><span class="${st.spread > 1.15 ? 'bad' : ''}">Variação: <b>${st.spread.toFixed(2)}×</b></span>
+    <span class="${st.inside ? '' : 'bad'}">${st.inside ? 'Tudo no espaço 0–1' : '⚠ Ilhas fora do espaço 0–1'}</span><span class="${st.flipped ? 'bad' : ''}">${st.flipped ? `⚠ ${st.flipped} faces invertidas` : 'Nenhuma face invertida'}</span>
     <span>Seleção: <b>${st.selEdges ? st.selEdges + ' arestas' : st.selFaces ? st.selFaces + ' faces' : '—'}</b></span><span>Ilhas sel.: <b>${st.selIslands}</b></span>
-    ${st.followers ? `<span>Espelhadas: <b>${st.followers} faces</b></span>` : ''}${st.seamVis ? `<span title="Comprimento de costura ponderado por quanto o jogador vê (menor = melhor)">Costura à vista: <b>${st.seamVis.visLen.toFixed(1)}</b> de ${st.seamVis.len.toFixed(1)}</span><span class="${st.seamVis.high ? 'bad' : ''}">Bem à vista: <b>${st.seamVis.high} arestas</b></span>` : ''}`;
+    ${st.followers ? `<span>Espelhadas: <b>${st.followers} faces</b></span>` : ''}${st.seamVis ? `<span title="Comprimento de costura ponderado pela visibilidade (menor é melhor)">Costura visível: <b>${st.seamVis.visLen.toFixed(1)}</b> de ${st.seamVis.len.toFixed(1)}</span><span class="${st.seamVis.high ? 'bad' : ''}">Expostas: <b>${st.seamVis.high} arestas</b></span>` : ''}`;
 };
 $('#uvApply').addEventListener('click', async () => {
   if (!uv.mesh) return;
@@ -1635,7 +1635,7 @@ function toast(msg, kind = '') {
 }
 function setBusy(msg) {
   let ov = document.getElementById('busyOv');
-  if (!ov) { ov = document.createElement('div'); ov.id = 'busyOv'; ov.innerHTML = '<div class="spin"></div><b></b><small>Modelos pesados podem levar alguns segundos.</small>'; document.body.appendChild(ov); }
+  if (!ov) { ov = document.createElement('div'); ov.id = 'busyOv'; ov.innerHTML = '<div class="spin"></div><b></b><small>Malhas densas podem levar alguns segundos.</small>'; document.body.appendChild(ov); }
   ov.hidden = !msg; if (msg) ov.querySelector('b').textContent = msg;
   document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; else $('#barInfo').textContent = ''; }
 
@@ -1645,9 +1645,9 @@ const rtState = { ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, r
 const rt = new RetopoTool({ view, toast, onChange: st => rtStats(st) });
 Object.assign(rt.opt, rtState);
 const rtTips = {
-  draw: 'Clique na superfície para pôr pontos: <b>4 pontos = 1 quad</b> (clique num ponto existente para reaproveitar). <kbd>F</kbd> com 3 pontos faz triângulo. <kbd>Ctrl</kbd>+arrastar uma borda <b>estende a faixa</b>. Arraste um ponto para mover (soltar em cima de outro solda). <kbd>Shift</kbd>+clique apaga. <kbd>Esc</kbd> limpa a marcação.',
-  ring: 'Arraste uma linha <b>atravessando</b> o braço, cano ou perna: vira um anel em volta dele. <b>Roda do mouse durante o arraste</b> muda a quantidade de pontos. Com ponte automática, cada anel novo liga no anterior. <kbd>Alt</kbd>+arrastar gira a câmera.',
-  relax: 'Passe o pincel para deixar os quads mais regulares, sem sair da superfície. <kbd>Alt</kbd>+arrastar gira a câmera.',
+  draw: 'Clique na superfície para criar vértices: <b>4 vértices formam um quad</b> (vértices existentes podem ser reutilizados). <kbd>F</kbd> com 3 vértices cria um triângulo. <kbd>Ctrl</kbd>+arrastar uma borda <b>extruda uma fileira</b>. Arraste um vértice para movê-lo; soltar sobre outro faz a solda. <kbd>Shift</kbd>+clique remove. <kbd>Esc</kbd> limpa a seleção pendente.',
+  ring: 'Arraste uma linha <b>atravessando</b> o braço, cano ou perna para gerar um loop em volta da seção. A <b>roda do mouse durante o arraste</b> define os segmentos. Com bridge automático, cada loop novo é conectado ao anterior. <kbd>Alt</kbd>+arrastar orbita a câmera.',
+  relax: 'Pincel de relax: regulariza a distribuição dos quads mantendo os vértices na superfície. <kbd>Alt</kbd>+arrastar orbita a câmera.',
 };
 function setRtMode(m) {
   rt.mode = m; $('#rtMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
@@ -1657,29 +1657,29 @@ function setRtMode(m) {
 }
 $('#rtMode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setRtMode(b.dataset.v); });
 const rtRingRows = [
-  slider(null, 'Pontos no anel', 3, 48, 1, v => v, { get: () => rt.opt.ringCount, set: v => { rt.opt.ringCount = v; rt.redoLastRing(); }, kind: 'view', tip: 'Também dá para mudar com a roda do mouse enquanto arrasta. Mexer aqui refaz o último anel.' }),
-  slider(null, 'Anéis no meio', 0, 16, 1, v => v, { get: () => rt.opt.bridgeSegs, set: v => { rt.opt.bridgeSegs = v; rt.redoLastRing(); }, kind: 'view', tip: 'Quantos anéis a ponte cria entre um anel e o anterior. Mexer aqui refaz a última ponte.' }),
-  toggle(null, 'Ponte automática', { get: () => rt.opt.autoBridge, set: v => rt.opt.autoBridge = v, kind: 'view', tip: 'Cada anel novo é ligado com quads no anel anterior (mesma quantidade de pontos).' }),
+  slider(null, 'Segmentos do loop', 3, 48, 1, v => v, { get: () => rt.opt.ringCount, set: v => { rt.opt.ringCount = v; rt.redoLastRing(); }, kind: 'view', tip: 'Também ajustável com a roda do mouse durante o arraste. Alterar este valor refaz o último loop.' }),
+  slider(null, 'Loops intermediários', 0, 16, 1, v => v, { get: () => rt.opt.bridgeSegs, set: v => { rt.opt.bridgeSegs = v; rt.redoLastRing(); }, kind: 'view', tip: 'Loops criados pelo bridge entre o loop novo e o anterior. Alterar este valor refaz o último bridge.' }),
+  toggle(null, 'Bridge automático', { get: () => rt.opt.autoBridge, set: v => rt.opt.autoBridge = v, kind: 'view', tip: 'Conecta cada loop novo ao anterior com quads (mesmo número de segmentos).' }),
 ];
 rtRingRows.forEach(r => $('#rtRingCtl').appendChild(r));
-$('#rtBrushCtl').appendChild(slider(null, 'Tamanho do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
+$('#rtBrushCtl').appendChild(slider(null, 'Raio do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
 [
-  slider(null, 'Quads', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AC, 300 a 1.500 quads costuma bastar.' }),
-  seg(null, 'Fluxo', [[0, 'Bruto'], [1, 'Bom'], [2, 'Liso']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Bom/Liso: gera mais grosso e subdivide. Bem menos polos (pontos com mais ou menos de 4 arestas), mas detalhe fino pode sumir.' }),
+  slider(null, 'Quads (alvo)', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AssaultCube, 300 a 1.500 quads costumam ser suficientes.' }),
+  seg(null, 'Regularidade', [[0, 'Baixa'], [1, 'Média'], [2, 'Alta']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Média/Alta: gera uma base mais grossa e subdivide. Reduz polos (vértices com valência diferente de 4), com possível perda de detalhes finos.' }),
 ].forEach(r => $('#rtRemeshCtl').appendChild(r));
 [
-  toggle(null, 'Simetria', { get: () => rt.opt.symmetry, set: v => { rt.opt.symmetry = v; rt.refresh(); }, kind: 'view', tip: 'Desenhe só um lado: o outro aparece em azul e é criado espelhado ao usar/baixar. Pontos perto do meio grudam no meio.' }),
+  toggle(null, 'Simetria', { get: () => rt.opt.symmetry, set: v => { rt.opt.symmetry = v; rt.refresh(); }, kind: 'view', tip: 'Modele apenas um lado: o outro é exibido em azul e gerado espelhado ao enviar ou exportar. Vértices próximos ao plano de simetria são fixados nele.' }),
   seg(null, 'Eixo', [[0, 'X'], [1, 'Y'], [2, 'Z']], { get: () => rt.opt.symAxis, set: v => { rt.opt.symAxis = +v; rt.refresh(); }, kind: 'view' }),
-  toggle(null, 'Raio-X', { get: () => rt.opt.xray, set: v => { rt.opt.xray = v; rt.refresh(); }, kind: 'view', tip: 'Mostra e deixa pegar pontos do lado de trás.' }),
+  toggle(null, 'Raio-X', { get: () => rt.opt.xray, set: v => { rt.opt.xray = v; rt.refresh(); }, kind: 'view', tip: 'Exibe e permite selecionar vértices do lado oculto.' }),
 ].forEach(r => $('#rtOptCtl').appendChild(r));
 setRtMode('draw');
 
 function rtStats(st) {
-  const el = $('#rtStats'); if (!rt.bvh) { el.textContent = 'Escolha a referência.'; return; }
+  const el = $('#rtStats'); if (!rt.bvh) { el.textContent = 'Defina a malha de referência.'; return; }
   const k = st.mirrored ? 2 : 1, tris = st.tris3 * k;
-  el.innerHTML = `<span>Pontos: <b>${st.verts}</b></span><span>Quads: <b>${st.quads}</b>${st.tris ? ` · tri: <b>${st.tris}</b>` : ''}</span>
-    <span class="${st.poles > st.verts * 0.15 ? 'bad' : ''}" title="Pontos internos com mais ou menos de 4 arestas">Polos: <b>${st.poles}</b></span><span>Bordas abertas: <b>${st.open}</b></span>
-    <span class="${tris > 4000 ? 'bad' : tris ? 'good' : ''}" title="Triângulos que o jogo vai desenhar${st.mirrored ? ' (com o lado espelhado)' : ''}">No jogo: <b>${tris.toLocaleString('pt-BR')}</b> tri</span>${rt.pending.length ? `<span>Marcados: <b>${rt.pending.length}/4</b></span>` : ''}`;
+  el.innerHTML = `<span>Vértices: <b>${st.verts}</b></span><span>Quads: <b>${st.quads}</b>${st.tris ? ` · tri: <b>${st.tris}</b>` : ''}</span>
+    <span class="${st.poles > st.verts * 0.15 ? 'bad' : ''}" title="Vértices internos com valência diferente de 4">Polos: <b>${st.poles}</b></span><span>Arestas de borda: <b>${st.open}</b></span>
+    <span class="${tris > 4000 ? 'bad' : tris ? 'good' : ''}" title="Triângulos renderizados pelo jogo${st.mirrored ? ' (incluindo o lado espelhado)' : ''}">Triângulos: <b>${tris.toLocaleString('pt-BR')}</b> tri</span>${rt.pending.length ? `<span>Pendentes: <b>${rt.pending.length}/4</b></span>` : ''}`;
   rtRingRows[0].sync();
 }
 function rtRefInfo(name, m) { $('#rtRefInfo').innerHTML = `<b>${esc(name)}</b> · ${m.tris.toLocaleString('pt-BR')} triângulos`; }
@@ -1690,16 +1690,16 @@ function rtPickDefaultRef() {
 async function rtOpenRef(file) {
   setBusy(`Lendo ${file.name}…`);
   try { const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true }); rt.setReference(m, file); rtRefInfo(file.name, m); if (!state.model) { view.bounds = m.bounds; view.frame(); } toast(`Referência: ${m.tris.toLocaleString('pt-BR')} triângulos.`, 'ok'); }
-  catch (e) { console.error(e); toast('Não consegui abrir: ' + e.message); }
+  catch (e) { console.error(e); toast('Falha ao abrir: ' + e.message); }
   finally { setBusy(null); }
 }
 $('#fileRtRef').addEventListener('change', e => { const f = e.target.files[0]; if (f) rtOpenRef(f); e.target.value = ''; });
 const RT_ACTIONS = {
-  refModel: () => { if (!state.model) return toast('Nenhum modelo carregado no bake.'); rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); },
+  refModel: () => { if (!state.model) return toast('Nenhum modelo carregado.'); rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); },
   refHigh: () => { if (!state.highModel) return toast('Nenhum high poly carregado (BAKE → 01 Modelo → High poly).'); rt.setReference(state.highModel, state.highFile); rtRefInfo(state.highFile.name + ' (high)', state.highModel); },
   refFile: () => $('#fileRtRef').click(),
   bridge: () => rt.bridgeLast(), cap: () => rt.capLast(),
-  remesh: () => { if (!rt.bvh) return toast('Escolha a referência.'); setBusy('Fazendo o remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
+  remesh: () => { if (!rt.bvh) return toast('Defina a malha de referência.'); setBusy('Gerando remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
   relaxAll: () => rt.relaxAll(), clear: () => rt.clear(),
   undo: () => rt.undoStep(-1), redo: () => rt.undoStep(1),
   obj: () => { const st = rt.R.stats(); if (!st.faces) return toast('A malha está vazia.'); saveBlob(new Blob([rt.result().toOBJ(rtName())], { type: 'text/plain' }), rtName() + '.obj'); },
@@ -1710,7 +1710,7 @@ const RT_ACTIONS = {
     await openModel(file);
     // a referência vira o high poly do bake (detalhe e sombra vêm dela)
     if (refFile && (sameAsModel || refFile !== state.highFile)) await openHigh(refFile);
-    toast('Retopologia virou o modelo do bake. Faça a UV e depois o BAKE (a referência já está como high poly).', 'ok');
+    toast('Retopologia definida como low poly e a referência como high poly. Próximo passo: revisar a UV e aplicar.', 'ok');
   },
 };
 function rtName() { const n = (rt.refFile?.name || 'modelo').replace(/\.[^.]+$/, ''); return n.replace(/_high$/i, '') + '_low'; }

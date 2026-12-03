@@ -19,18 +19,18 @@
       <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
       <span class="by">by CubeForge</span>
     </div>
-    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button><button data-v="retopo">RETOPO</button><button data-v="map">MAPA</button></div>
+    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button><button data-v="retopo">RETOPOLOGIA</button><button data-v="map">MAPA</button></div>
     <div class="proj">
       <button class="projname" id="projName" title="Clique para renomear o projeto">Projeto sem nome</button>
       <span class="saved" id="projSaved"></span>
     </div>
-    <div class="bar-mid" id="barInfo">Solte um modelo OBJ ou FBX e as texturas do Painter para começar</div>
+    <div class="bar-mid" id="barInfo">Importe um modelo (OBJ, FBX ou GLB) e as texturas PBR para começar</div>
     <div class="bar-right">
-      <button class="ghost" id="btnNew" title="Começar um projeto novo">Novo</button>
+      <button class="ghost" id="btnNew" title="Novo projeto">Novo</button>
       <button class="ghost" id="btnOpen" title="Abrir um projeto .texbaked (Ctrl+O)">Abrir</button>
-      <button class="ghost strong" id="btnSave" title="Baixar o projeto .texbaked com tudo dentro (Ctrl+S)">Salvar</button>
+      <button class="ghost strong" id="btnSave" title="Salva o projeto .texbaked completo (Ctrl+S)">Salvar</button>
       <button class="ghost" id="btnHistory" title="Versões dos bakes deste projeto">Histórico</button>
-      <a class="ghost btnlike" href="plugin/texbaked_link.py" download title="Plugin para ligar o Substance Painter ao TexBaked (veja a Ajuda)">Plugin do Painter</a>
+      <a class="ghost btnlike" href="plugin/texbaked_link.py" download title="Plugin de integração com o Substance Painter (consulte a Ajuda)">Plugin do Painter</a>
       <button class="ghost" id="btnDemo" title="Carrega uma caixa de exemplo com texturas PBR">Exemplo</button>
       <button class="ghost" id="btnHelp">Ajuda</button>
     </div>
@@ -42,7 +42,7 @@
       <label class="drop" id="dropModel">
         <input type="file" id="fileModel" accept=".obj,.fbx,.glb,.gltf" hidden>
         <span class="drop-icon" aria-hidden="true">◧</span>
-        <span class="drop-txt"><b>Solte o OBJ ou FBX</b><br><small>ou clique para escolher</small></span>
+        <span class="drop-txt"><b>Arraste o modelo (OBJ, FBX, GLB)</b><br><small>ou clique para importar</small></span>
       </label>
       <div class="info" id="modelInfo" hidden></div>
       <div class="row">
@@ -50,11 +50,11 @@
         <div class="seg" id="segUp"><button data-v="y" class="on">Y</button><button data-v="z">Z</button></div>
       </div>
       <div class="sub">
-        <div class="subh"><label class="sw"><input type="checkbox" data-path="high.enabled"><i></i></label><b>High poly</b><small>detalhe do modelo pesado</small></div>
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="high.enabled"><i></i></label><b>High poly</b><small>malha de alta resolução para o bake</small></div>
         <label class="drop small" id="dropHigh">
           <input type="file" id="fileHigh" accept=".obj,.fbx,.glb,.gltf" hidden>
           <span class="drop-icon" aria-hidden="true">◈</span>
-          <span class="drop-txt"><b>Solte o modelo detalhado</b><br><small>na mesma posição do low poly</small></span>
+          <span class="drop-txt"><b>Arraste o high poly</b><br><small>alinhado ao low poly</small></span>
         </label>
         <div class="info" id="highInfo" hidden></div>
         <div id="ctlHigh"></div>
@@ -66,14 +66,14 @@
       <label class="drop" id="dropTex">
         <input type="file" id="fileTex" accept="image/png,image/jpeg,image/webp,.tga" multiple hidden>
         <span class="drop-icon" aria-hidden="true">▦</span>
-        <span class="drop-txt"><b>Solte as texturas do Painter</b><br><small>BaseColor, Normal, Roughness, Metallic, AO, Emissive</small></span>
+        <span class="drop-txt"><b>Arraste as texturas PBR</b><br><small>BaseColor, Normal, Roughness, Metallic, AO, Emissive</small></span>
       </label>
       <div class="link" id="linkBox">
         <span class="ldot" id="linkDot"></span>
         <span class="ltxt" id="linkTxt"><b>Substance Painter</b><small>Desconectado</small></span>
         <button class="mini" id="btnLink" title="Conecta ao plugin TexBaked Link aberto no Painter">Conectar</button>
       </div>
-      <label class="chk linkopt" id="linkOpt" hidden title="Quando chegar coisa nova do Painter, faz o bake final sozinho"><input type="checkbox" id="chkAutoBake"><span>Bake final automático ao receber</span></label>
+      <label class="chk linkopt" id="linkOpt" hidden title="Executa o bake final sempre que o Painter enviar texturas novas"><input type="checkbox" id="chkAutoBake"><span>Bake final ao receber texturas</span></label>
       <div id="sets" class="sets"></div>
       <div class="row">
         <span class="lbl">Normal map</span>
@@ -87,14 +87,14 @@
     </section>
 
     <section class="sec">
-      <h2><span class="num">04</span> Metal e reflexo</h2>
-      <p class="note">Metal quase não tem cor própria: ele vive do reflexo. Aqui o reflexo e o brilho são assados como se o jogador estivesse olhando de uma direção.</p>
+      <h2><span class="num">04</span> Metal e reflexões</h2>
+      <p class="note">Metais dependem quase só de reflexão. Reflexões e especular são gravados na textura a partir de uma câmera virtual.</p>
       <div id="ctlMetal"></div>
     </section>
 
     <section class="sec">
-      <h2><span class="num">05</span> Estilo do bake</h2>
-      <p class="note">Muda o jeito de assar a luz. É instantâneo: não refaz o ray tracing.</p>
+      <h2><span class="num">05</span> Estilo de render</h2>
+      <p class="note">Pós-processamento da iluminação, aplicado em tempo real sem refazer o ray tracing.</p>
       <div id="ctlStyle"></div>
     </section>
   </aside>
@@ -105,21 +105,21 @@
     <div class="uvlabels" id="uvLabels" hidden><span class="l3">3D · clique para selecionar</span><span class="l2">UV · roda: zoom · botão direito: mover · arraste: caixa</span></div>
     <div class="vtop">
       <div class="tabs" id="tabs">
-        <button data-v="baked" class="on" title="Como vai ficar no jogo (tecla 1)">Resultado</button>
+        <button data-v="baked" class="on" title="Resultado como no jogo (tecla 1)">Resultado</button>
         <button data-v="pbr" title="Materiais PBR originais com luz em tempo real (tecla 2)">PBR</button>
         <button data-v="compare" title="Metade PBR, metade resultado; arraste a linha (tecla 3)">Comparar</button>
         <button data-v="flat" title="A textura aberta em 2D (tecla 4)">Textura 2D</button>
       </div>
       <div class="vtools">
-        <label class="chk" title="Refaz o bake sozinho sempre que você mexe em algo"><input type="checkbox" id="chkLive" checked><span>Ao vivo</span></label>
-        <label class="chk" title="Pinta luz (clarear) e sombra (Shift: escurecer) direto no modelo"><input type="checkbox" id="chkPaint"><span>Pincel de luz</span></label>
+        <label class="chk" title="Atualiza o bake a cada alteração"><input type="checkbox" id="chkLive" checked><span>Ao vivo</span></label>
+        <label class="chk" title="Pinta luz e sombra (Shift) diretamente no modelo"><input type="checkbox" id="chkPaint"><span>Pintura de luz</span></label>
         <label class="chk"><input type="checkbox" id="chkGizmos" checked><span>Luzes</span></label>
         <label class="chk"><input type="checkbox" id="chkGrid" checked><span>Grade</span></label>
         <label class="chk" id="wrapUV" hidden><input type="checkbox" id="chkUV"><span>Linhas da UV</span></label>
       </div>
     </div>
     <div class="brushbar" id="brushBar" hidden>
-      <b>Pincel de luz</b>
+      <b>Pintura de luz</b>
       <span>Arraste: <i class="k1">clarear</i> · com Shift: <i class="k2">escurecer</i></span>
       <label>Tamanho <input type="range" id="brushSize" min="0.01" max="0.4" step="0.005" value="0.08"></label>
       <label>Força <input type="range" id="brushFlow" min="0.02" max="0.6" step="0.01" value="0.15"></label>
@@ -140,15 +140,15 @@
       <h1>TEX<span class="forge">BAKED</span></h1>
       <p>Texturas PBR do Substance Painter → uma textura só, com luz, sombra, oclusão, luz rebatida e reflexo assados por ray tracing. Pronta para o AssaultCube.</p>
       <ol>
-        <li>Solte o modelo (<b>OBJ</b> ou <b>FBX</b>) com a UV que você fez.</li>
-        <li>Solte as texturas exportadas com <b>PBR Metallic Roughness</b>.</li>
-        <li>Ajuste o sol, o céu (ou um <b>HDRI</b>) e as luzes. O bake se refaz ao vivo.</li>
-        <li>Aperte <b>BAKE</b> e baixe a textura.</li>
+        <li>Importe o modelo (<b>OBJ</b> ou <b>FBX</b>) com UV.</li>
+        <li>Importe as texturas exportadas com <b>PBR Metallic Roughness</b>.</li>
+        <li>Ajuste o sol, o céu (ou um <b>HDRI</b>) e as luzes. O bake é atualizado em tempo real.</li>
+        <li>Execute o <b>BAKE</b> e exporte a textura.</li>
       </ol>
-      <div class="wbtns"><button class="primary" id="btnDemo2">Testar com o exemplo</button><button class="ghost" id="btnOpen2">Abrir projeto…</button></div>
-      <div class="recent" id="recentBox" hidden><h3>Continuar de onde parou</h3><div id="recentList"></div></div>
+      <div class="wbtns"><button class="primary" id="btnDemo2">Abrir exemplo</button><button class="ghost" id="btnOpen2">Abrir projeto…</button></div>
+      <div class="recent" id="recentBox" hidden><h3>Projetos recentes</h3><div id="recentList"></div></div>
     </div>
-    <div class="dropveil" id="dropveil"><div>Solte aqui o modelo e as texturas</div></div>
+    <div class="dropveil" id="dropveil"><div>Solte os arquivos para importar</div></div>
   </main>
 
   <aside class="panel right" id="right">
@@ -173,7 +173,7 @@
         <div id="ctlAO"></div>
       </div>
       <div class="sub">
-        <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Luz rebatida</b><small>GI: a luz quica entre as partes</small></div>
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Iluminação global</b><small>luz indireta entre superfícies</small></div>
         <div id="ctlGI"></div>
       </div>
       <div class="sub">
@@ -203,17 +203,17 @@
       <label class="drop" id="dropMap">
         <input type="file" id="fileMap" accept=".cgz" hidden>
         <span class="drop-icon" aria-hidden="true">▣</span>
-        <span class="drop-txt"><b>Solte um mapa .cgz</b><br><small>AssaultCube/packages/maps/…</small></span>
+        <span class="drop-txt"><b>Importar mapa .cgz</b><br><small>AssaultCube/packages/maps/…</small></span>
       </label>
       <div class="info" id="mapInfo" hidden></div>
       <p class="tip">A luz é calculada do mesmo jeito que o AssaultCube faz (luzes do mapa, ambiente, filtro e o "overbright" de 2×). O modelo recebe a luz do lugar onde está, como no jogo.</p>
     </section>
     <section class="sec">
       <h3>Modelo no mapa</h3>
-      <p class="tip">Clique no chão do mapa para colocar o modelo.</p>
+      <p class="tip">Clique no piso do mapa para posicionar o modelo.</p>
       <div id="mapCtl"></div>
-      <div class="lightspot"><span>Luz neste lugar</span><i id="mapLightSw"></i><b id="mapLightTxt">—</b></div>
-      <div class="btns"><button data-map="player" title="Câmera na altura do olho do jogador (4,5 cubos), olhando para o modelo">👁 Visão do jogador</button><button data-map="orbit">Girar em volta</button><button data-map="frame">Ver o mapa todo</button></div>
+      <div class="lightspot"><span>Iluminação no ponto</span><i id="mapLightSw"></i><b id="mapLightTxt">—</b></div>
+      <div class="btns"><button data-map="player" title="Câmera na altura do olho do jogador (4,5 cubos), olhando para o modelo">Primeira pessoa</button><button data-map="orbit">Orbitar</button><button data-map="frame">Enquadrar mapa</button></div>
     </section>
     <section class="sec">
       <h3>Ambiente</h3>
@@ -223,90 +223,90 @@
   <aside class="panel right" id="rtPanel" hidden>
     <section class="sec">
       <h2><span class="num">RT</span> Retopologia</h2>
-      <div class="uvstats" id="rtStats">Escolha a referência.</div>
+      <div class="uvstats" id="rtStats">Defina a malha de referência.</div>
     </section>
     <section class="sec">
       <h3>Referência</h3>
       <div class="info" id="rtRefInfo">—</div>
-      <div class="btns"><button data-rt="refModel">Modelo carregado</button><button data-rt="refHigh">High poly</button><button data-rt="refFile">Abrir arquivo…</button><input type="file" id="fileRtRef" accept=".obj,.fbx,.glb,.gltf" hidden></div>
+      <div class="btns"><button data-rt="refModel">Modelo atual</button><button data-rt="refHigh">High poly</button><button data-rt="refFile">Importar…</button><input type="file" id="fileRtRef" accept=".obj,.fbx,.glb,.gltf" hidden></div>
     </section>
     <section class="sec">
       <h3>Ferramenta</h3>
-      <div class="seg full" id="rtMode"><button data-v="draw" class="on" title="Tecla Q">✎ Desenhar</button><button data-v="ring" title="Tecla E">◯ Anel</button><button data-v="relax" title="Tecla R">≈ Relaxar</button></div>
+      <div class="seg full" id="rtMode"><button data-v="draw" class="on" title="Tecla Q">✎ Quad Draw</button><button data-v="ring" title="Tecla E">◯ Loop</button><button data-v="relax" title="Tecla R">≈ Relax</button></div>
       <p class="tip" id="rtTip"></p>
       <div id="rtRingCtl"></div>
-      <div class="btns" id="rtRingBtns"><button data-rt="bridge" title="Liga os dois últimos anéis com quads">⇄ Ligar 2 últimos anéis</button><button data-rt="cap" title="Fecha a ponta do último anel (contagem par = só quads)">◉ Tampar ponta</button></div>
+      <div class="btns" id="rtRingBtns"><button data-rt="bridge" title="Conecta os dois últimos loops com quads">⇄ Bridge</button><button data-rt="cap" title="Fecha a extremidade do último loop (número par de segmentos gera apenas quads)">◉ Cap</button></div>
       <div id="rtBrushCtl"></div>
     </section>
     <section class="sec">
-      <h3>Remesh automático</h3>
-      <p class="tip">Cobre o modelo inteiro de quads grudados na superfície, alinhados aos eixos do modelo.</p>
+      <h3>Auto Remesh</h3>
+      <p class="tip">Gera uma malha somente de quads projetada na superfície e alinhada aos eixos principais do modelo.</p>
       <div id="rtRemeshCtl"></div>
-      <button class="bigbtn" data-rt="remesh">⚡ Remesh automático</button>
+      <button class="bigbtn" data-rt="remesh">⚡ Gerar remesh</button>
     </section>
     <section class="sec">
       <h3>Opções</h3>
       <div id="rtOptCtl"></div>
-      <div class="btns"><button data-rt="relaxAll">Relaxar tudo</button><button data-rt="clear">Limpar</button></div>
+      <div class="btns"><button data-rt="relaxAll">Relax global</button><button data-rt="clear">Limpar malha</button></div>
     </section>
     <section class="sec bake">
-      <button class="bakebtn" data-rt="apply" title="Vira o modelo do bake (abre direto na UV) e a referência vira o high poly"><span>USAR NO BAKE</span><small>vira o low poly</small></button>
-      <div class="btns"><button data-rt="undo" title="Ctrl+Z">Desfazer</button><button data-rt="redo" title="Ctrl+Shift+Z">Refazer</button><button data-rt="obj">Baixar OBJ</button></div>
+      <button class="bakebtn" data-rt="apply" title="Define a retopologia como low poly do bake (segue para a UV) e a referência como high poly"><span>ENVIAR AO BAKE</span></button>
+      <div class="btns"><button data-rt="undo" title="Ctrl+Z">Desfazer</button><button data-rt="redo" title="Ctrl+Shift+Z">Refazer</button><button data-rt="obj">Exportar OBJ</button></div>
     </section>
   </aside>
   <aside class="panel right" id="uvPanel" hidden>
     <section class="sec">
       <h2><span class="num">UV</span> Editor de UV</h2>
-      <div class="uvstats" id="uvStats">Carregue um modelo.</div>
-      <div class="warnbox" id="uvWarn" hidden>A UV mudou. As texturas do Painter foram pintadas na UV antiga: baixe o OBJ novo, leve para o Painter e exporte de novo.</div>
+      <div class="uvstats" id="uvStats">Nenhum modelo carregado.</div>
+      <div class="warnbox" id="uvWarn" hidden>UV alterada. As texturas atuais foram pintadas na UV anterior: exporte o OBJ, reimporte no Painter e exporte as texturas novamente.</div>
     </section>
     <section class="sec">
-      <h3>Selecionar</h3>
+      <h3>Seleção</h3>
       <div class="seg full" id="uvMode"><button data-v="edge" class="on" title="Tecla 1">Aresta</button><button data-v="face" title="Tecla 2">Face</button><button data-v="island" title="Tecla 3">Ilha</button></div>
-      <div class="btns"><button data-uv="all" title="A">Tudo</button><button data-uv="none" title="Alt+A">Nada</button><button data-uv="loop" title="L: segue o laço de arestas pelos quads">Laço</button><button data-uv="seams" title="Seleciona todas as costuras">Costuras</button></div>
-      <p class="tip">Clique no 3D ou na UV · <kbd>Shift</kbd> soma · <kbd>Ctrl</kbd> tira · arraste na UV faz caixa · arraste ilhas selecionadas para mover. A aresta selecionada mostra em <b class="cy">azul</b> o outro lado dela.</p>
+      <div class="btns"><button data-uv="all" title="A">Tudo</button><button data-uv="none" title="Alt+A">Nada</button><button data-uv="loop" title="L: seleciona o loop de arestas pelos quads">Loop</button><button data-uv="seams" title="Seleciona todas as costuras">Costuras</button></div>
+      <p class="tip">Clique no 3D ou na UV · <kbd>Shift</kbd> adiciona · <kbd>Ctrl</kbd> remove · arraste na UV para selecionar em caixa · arraste ilhas selecionadas para mover. A aresta selecionada destaca em <b class="cy">azul</b> a aresta correspondente.</p>
     </section>
     <section class="sec">
       <h3>Costuras</h3>
-      <div class="btns"><button class="red" data-uv="cut" title="C">✂ Cortar</button><button data-uv="uncut" title="Alt+C">Tirar costura</button><button data-uv="weld" title="W: junta as duas ilhas pela aresta">Costurar (weld)</button><button data-uv="auto" title="Marca costuras pelo ângulo">Automáticas</button></div>
+      <div class="btns"><button class="red" data-uv="cut" title="C">✂ Marcar costura</button><button data-uv="uncut" title="Alt+C">Limpar costura</button><button data-uv="weld" title="W: junta as duas ilhas pela aresta">Soldar (weld)</button><button data-uv="auto" title="Marca costuras pelo ângulo">Costuras por ângulo</button></div>
     </section>
     <section class="sec">
-      <h3>Abrir</h3>
-      <button class="bigbtn" data-uv="smart" title="U: costuras automáticas + cilindros inteiros + abrir + organizar">⚡ Abrir inteligente</button>
-      <button class="bigbtn hide" data-uv="hidden" title="Calcula o que o jogador vê e põe as costuras onde ele não olha">🙈 Abrir com costuras escondidas</button>
+      <h3>Unwrap</h3>
+      <button class="bigbtn" data-uv="smart" title="U: costuras, detecção de cilindros, unwrap e empacotamento">⚡ Unwrap automático</button>
+      <button class="bigbtn hide" data-uv="hidden" title="Analisa a visibilidade a partir do jogador e posiciona as costuras nas áreas menos vistas">Unwrap por visibilidade</button>
       <div id="uvSmartCtl"></div>
       <div id="uvHideCtl"></div>
-      <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Abrir seleção</button><button data-uv="unwrapAll">Abrir tudo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button></div>
+      <div class="btns"><button data-uv="unwrap" title="Abre as ilhas selecionadas com as costuras marcadas">Unwrap da seleção</button><button data-uv="unwrapAll">Unwrap completo</button><button data-uv="rectify" title="Ilha de quads (cilindro, cano, faixa) vira retângulo na proporção real">Retificar ▭</button><button data-uv="quads" title="Junta pares de triângulos em quads">Tri → quads</button></div>
     </section>
     <section class="sec">
-      <h3>Problemas <span class="pcount" id="uvProbCount"></span></h3>
-      <div id="uvProblems" class="problems"><div class="empty-pt">Nada encontrado.</div></div>
-      <button class="bigbtn" data-uv="fixall" title="Conserta tudo o que dá para consertar sozinho">🛠 Consertar tudo</button>
+      <h3>Validação <span class="pcount" id="uvProbCount"></span></h3>
+      <div id="uvProblems" class="problems"><div class="empty-pt">Nenhum problema encontrado.</div></div>
+      <button class="bigbtn" data-uv="fixall" title="Aplica todas as correções automáticas disponíveis">Corrigir tudo</button>
     </section>
     <section class="sec">
-      <h3>Espelhar para economizar</h3>
-      <p class="tip">Acha a simetria do modelo e faz uma metade usar a UV da outra: o dobro de pixels no mesmo espaço.</p>
+      <h3>Simetria de UV</h3>
+      <p class="tip">Detecta o plano de simetria e sobrepõe as duas metades na mesma área da UV, dobrando a resolução efetiva.</p>
       <div class="info" id="uvSym" hidden></div>
-      <div class="btns"><button data-uv="symfind">Detectar simetria</button><button class="red" data-uv="mirror" title="O lado negativo do eixo copia o positivo">⇋ Espelhar</button><button data-uv="mirror2" title="Usa o outro lado como o que manda">Usar o outro lado</button><button data-uv="unmirror">Desfazer espelho</button></div>
+      <div class="btns"><button data-uv="symfind">Detectar simetria</button><button class="red" data-uv="mirror" title="A metade negativa do eixo recebe a UV da metade positiva">⇋ Espelhar</button><button data-uv="mirror2" title="Usa a outra metade como referência">Inverter lado</button><button data-uv="unmirror">Remover espelhamento</button></div>
     </section>
     <section class="sec">
-      <h3>Ajustar ilhas</h3>
-      <div class="btns"><button data-uv="rot90">⟳ 90°</button><button data-uv="rot-90">⟲ 90°</button><button data-uv="straight" title="Gira a ilha para a posição que ocupa menos espaço">Endireitar</button><button data-uv="flipu">Espelhar ↔</button><button data-uv="flipv">Espelhar ↕</button><button data-uv="bigger">Maior</button><button data-uv="smaller">Menor</button></div>
+      <h3>Transformar ilhas</h3>
+      <div class="btns"><button data-uv="rot90">⟳ 90°</button><button data-uv="rot-90">⟲ 90°</button><button data-uv="straight" title="Rotaciona a ilha para ocupar a menor área">Alinhar</button><button data-uv="flipu">Espelhar ↔</button><button data-uv="flipv">Espelhar ↕</button><button data-uv="bigger">Escalar +</button><button data-uv="smaller">Escalar −</button></div>
     </section>
     <section class="sec">
-      <h3>Densidade e organização</h3>
+      <h3>Densidade de texel e empacotamento</h3>
       <div id="uvPackCtl"></div>
-      <div class="btns"><button data-uv="imp" title="Dá a importância escolhida às ilhas selecionadas">Aplicar importância</button><button data-uv="equal" title="Mesma quantidade de pixels por metro em todas as ilhas (vezes a importância)">Igualar densidade</button></div>
-      <button class="bigbtn" data-uv="pack" title="P: organiza tudo no quadrado, peças importantes maiores">▦ Organizar</button>
+      <div class="btns"><button data-uv="imp" title="Aplica o peso de texel às ilhas selecionadas">Aplicar peso</button><button data-uv="equal" title="Mesma densidade de texel em todas as ilhas, multiplicada pelo peso">Igualar densidade</button></div>
+      <button class="bigbtn" data-uv="pack" title="P: empacota as ilhas no espaço 0–1 respeitando o peso de texel">▦ Empacotar</button>
     </section>
     <section class="sec">
-      <h3>Ver</h3>
-      <div class="seg full" id="uvShow"><button data-v="islands" class="on">Ilhas</button><button data-v="checker">Xadrez</button><button data-v="stretch" title="Verde = sem distorção · vermelho = esticado · rosa = virado">Esticar</button><button data-v="visibility" title="Quanto o jogador vê cada parte: azul = escondido · vermelho = sempre à vista">Visível</button></div>
-      <label class="chk"><input type="checkbox" id="uvTex"><span>Textura no fundo da UV</span></label>
+      <h3>Exibição</h3>
+      <div class="seg full" id="uvShow"><button data-v="islands" class="on">Ilhas</button><button data-v="checker">Checker</button><button data-v="stretch" title="Verde = sem distorção · vermelho = esticado · rosa = invertido">Distorção</button><button data-v="visibility" title="Mapa de visibilidade: azul = oculto · vermelho = sempre visível">Visibilidade</button></div>
+      <label class="chk"><input type="checkbox" id="uvTex"><span>Textura de fundo</span></label>
     </section>
     <section class="sec bake">
-      <button class="bakebtn" id="uvApply"><span>USAR ESTA UV</span><small>no bake</small></button>
-      <div class="btns"><button data-uv="undo" title="Ctrl+Z">Desfazer</button><button data-uv="redo" title="Ctrl+Y">Refazer</button><button data-uv="obj">Baixar OBJ</button></div>
+      <button class="bakebtn" id="uvApply"><span>APLICAR UV</span><small>ao modelo</small></button>
+      <div class="btns"><button data-uv="undo" title="Ctrl+Z">Desfazer</button><button data-uv="redo" title="Ctrl+Y">Refazer</button><button data-uv="obj">Exportar OBJ</button></div>
     </section>
   </aside>
   <footer class="status">
@@ -320,19 +320,20 @@
 
 <dialog id="help" class="dlg">
   <h2>Como usar o TexBaked</h2>
-  <p><b>No Painter</b>: File → Export Textures → predefinição <b>PBR Metallic Roughness</b> (PNG ou TGA). Os nomes padrão (<code>Modelo_Material_BaseColor.png</code>…) são reconhecidos sozinhos. Cada <i>texture set</i> do Painter vira uma textura de saída.</p>
+  <p><b>No Painter</b>: File → Export Textures → predefinição <b>PBR Metallic Roughness</b> (PNG ou TGA). Os nomes padrão (<code>Modelo_Material_BaseColor.png</code>…) são reconhecidos automaticamente. Cada <i>texture set</i> do Painter vira uma textura de saída.</p>
   <p><b>Modelo</b>: exporte do Blender o mesmo modelo usado no Painter (OBJ ou FBX), com a mesma UV. Se ele aparecer deitado, troque o eixo para cima para <b>Z</b>.</p>
   <p><b>Como funciona</b>: o TexBaked faz <b>ray tracing</b> na sua placa de vídeo. Cada pixel da textura dispara raios pelo modelo, e o bake vai ficando mais limpo enquanto você olha (barra "Refinando" embaixo do 3D). Um filtro tira o ruído no começo.</p>
-  <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte na outra. O <b>céu</b> pode ser um degradê ou um <b>HDRI</b> (foto 360° do ambiente; dá luz natural e reflexo de verdade no metal). A <b>luz rebatida</b> faz a luz quicar e pegar cor das superfícies. <b>Luzes</b>: ponto (lâmpada), spot (lanterna, holofote) e retangular (janela, painel, tela). Clique na luz no 3D e arraste as setas.</p>
-  <p><b>Metal</b>: no AC não existe reflexo, então o reflexo é assado na textura. A <b>câmera virtual</b> diz de onde o jogador costuma olhar; o <b>reflexo de estúdio</b> dá aquele visual de metal polido (caixas de luz + linha do horizonte); <b>brilho nas bordas</b> e <b>cavidades</b> usam a curvatura do normal map.</p>
-  <p><b>Pincel de luz</b>: ligue no topo do 3D e pinte no modelo para clarear; com <kbd>Shift</kbd> escurece. Bom para acertar um detalhe sem voltar ao Painter.</p>
+  <p><b>Luz</b>: o <b>sol</b> projeta sombra de uma parte na outra. O <b>céu</b> pode ser um degradê ou um <b>HDRI</b> (imagem 360° do ambiente, com iluminação e reflexões realistas). A <b>iluminação global</b> simula a luz refletida entre superfícies, incluindo a cor transferida. <b>Luzes</b>: ponto (lâmpada), spot (lanterna, holofote) e retangular (janela, painel, tela). Clique na luz no 3D e arraste as setas.</p>
+  <p><b>Metal</b>: o AssaultCube não renderiza reflexões, então elas são gravadas na textura. A <b>câmera virtual</b> define o ponto de vista do jogador; o <b>reflexo de estúdio</b> produz o aspecto de metal polido (caixas de luz + linha do horizonte); <b>brilho nas bordas</b> e <b>cavidades</b> usam a curvatura do normal map.</p>
+  <p><b>Pintura de luz</b>: ligue no topo do 3D e pinte no modelo para clarear; com <kbd>Shift</kbd> escurece. Bom para acertar um detalhe sem voltar ao Painter.</p>
   <p><b>Cenas</b>: "Salvar cena" guarda toda a iluminação com um nome (fica no navegador e pode ser baixada como .json), para usar a mesma luz em todos os modelos.</p>
   <p><b>Link com o Painter</b>: copie <code>texbaked_link.py</code> para <code>Documentos/Adobe/Adobe Substance 3D Painter/python/plugins/</code>, recarregue os plugins no menu Python e ative <i>texbaked_link</i>. No painel <i>TexBaked Link</i>, clique em <i>Abrir o TexBaked</i>. Cada <b>Ctrl+S</b> no Painter manda as texturas (e o modelo) para cá. Se o navegador pedir para acessar dispositivos da rede local, permita: a conexão é só com o seu computador.</p>
   <p><a class="primary-link" href="plugin/texbaked_link.py" download>Baixar o plugin do Painter (texbaked_link.py)</a></p>
   <p><b>Dica para o AssaultCube</b>: o jogo já clareia e escurece o modelo inteiro com a luz do mapa. Use luz de cima (<i>Neutra AC</i>) para modelos que giram, e luz dramática só para o que fica sempre na mesma posição. Teste com <i>Luz do mapa (AC)</i>.</p>
-  <p><b>Editor de UV</b> (botão <b>UV</b> no topo): selecione arestas, faces ou ilhas no 3D ou na UV; <b>Cortar</b> marca costura, <b>Costurar</b> junta duas ilhas pela aresta, <b>Abrir inteligente</b> acha as costuras sozinho, mantém cilindros inteiros (com a costura no lado oposto ao da câmera) e organiza tudo. <b>Retificar</b> transforma um cilindro/cano em retângulo na proporção real. <b>Importância</b> deixa as peças que mais aparecem maiores na hora de organizar. <b>Esticamento</b> mostra onde a UV distorce. Depois clique em <b>Usar esta UV</b> e baixe o OBJ para pintar no Painter.</p>
+  <p><b>Editor de UV</b> (aba <b>UV</b>): selecione arestas, faces ou ilhas no 3D ou na UV. <b>Marcar costura</b> e <b>Soldar</b> editam as costuras; <b>Unwrap automático</b> define as costuras, mantém cilindros contínuos, mescla regiões com pouca distorção e empacota as ilhas; <b>Unwrap por visibilidade</b> posiciona as costuras onde o jogador não vê (inclusive no modo arma em primeira pessoa). <b>Retificar</b> converte um cilindro em retângulo com a proporção real. <b>Peso de texel</b> dá mais resolução às partes mais visíveis. <b>Validação</b> lista sobreposições, ilhas invertidas, distorções e margens, com correção automática. Ao terminar, clique em <b>Aplicar UV</b> e exporte o OBJ para texturizar no Painter.</p>
+  <p><b>Retopologia</b> (aba <b>RETOPOLOGIA</b>): <b>Quad Draw</b> cria quads ponto a ponto sobre a referência; <b>Loop</b> gera um anel ao arrastar uma linha sobre um braço ou cano (roda do mouse define os segmentos) com <b>Bridge</b> automático entre loops; <b>Relax</b> regulariza a malha sem sair da superfície; <b>Auto Remesh</b> gera uma malha somente de quads. <b>Enviar ao bake</b> define a retopologia como low poly e a referência como high poly.</p>
   <p><b>Prévia no mapa</b> (botão <b>MAPA</b>): abra um mapa <code>.cgz</code> do AssaultCube e clique no chão para colocar o modelo assado. A luz do mapa é calculada como no jogo e aplicada no modelo; use <b>Visão do jogador</b> para ver da altura do olho.</p>
-  <p><b>Projetos</b>: <b>Salvar</b> baixa um arquivo <code>.texbaked</code> com tudo dentro: modelo, texturas, luz, pintura e o histórico de versões. <b>Abrir</b> (ou soltar o arquivo aqui) volta exatamente de onde parou. O navegador também guarda sozinho os últimos projetos: eles aparecem na tela inicial em "Continuar de onde parou".</p>
+  <p><b>Projetos</b>: <b>Salvar</b> exporta um arquivo <code>.texbaked</code> com tudo dentro: modelo, texturas, luz, pintura e o histórico de versões. <b>Abrir</b> (ou soltar o arquivo aqui) restaura o projeto exatamente como estava. O navegador também guarda automaticamente os últimos projetos: eles aparecem na tela inicial em "Projetos recentes".</p>
   <p class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> salvar · <kbd>Ctrl</kbd>+<kbd>O</kbd> abrir · <kbd>Ctrl</kbd>+<kbd>Z</kbd> desfazer · <kbd>B</kbd> bake · <kbd>1</kbd>–<kbd>4</kbd> vistas · <kbd>P</kbd> pincel · <kbd>F</kbd> enquadrar · <kbd>Esc</kbd> soltar a luz</p>
   <p class="credits">HDRIs: Poly Haven (CC0). three.js (MIT). Fontes Teko e Barlow (SIL OFL).</p>
   <form method="dialog"><button class="primary">Entendi</button></form>
@@ -347,9 +348,9 @@
 
 <dialog id="history" class="dlg wide">
   <h2>Histórico do projeto</h2>
-  <p>Cada bake final vira uma versão, com a imagem e a luz usada. Dá para voltar a luz de uma versão ou baixar a textura dela.</p>
+  <p>Cada bake final gera uma versão com a imagem e a iluminação usadas. É possível restaurar a iluminação de uma versão ou exportar a textura dela.</p>
   <div id="versionList" class="versions"></div>
-  <p class="row2"><button class="ghost" id="btnReset" title="Volta a luz e as opções para o padrão">Restaurar luz padrão</button> <span class="grow"></span> <span class="keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz · <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz</span></p>
+  <p class="row2"><button class="ghost" id="btnReset" title="Restaura a iluminação e as opções padrão">Restaurar luz padrão</button> <span class="grow"></span> <span class="keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd> desfaz · <kbd>Ctrl</kbd>+<kbd>Y</kbd> refaz</span></p>
   <form method="dialog"><button class="primary">Fechar</button></form>
 </dialog>
 

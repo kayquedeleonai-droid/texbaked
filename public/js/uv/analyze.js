@@ -237,7 +237,7 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
   const px = 1 / texSize;
   // fora do quadrado
   const outside = leaders.filter(i => { const b = islandBounds(mesh, i); return b.x0 < -1e-4 || b.y0 < -1e-4 || b.x1 > 1.0001 || b.y1 > 1.0001; });
-  if (outside.length) out.push({ id: 'outside', sev: 'erro', title: 'Ilhas fora do quadrado', desc: 'Essas partes ficam sem textura (ou repetem a textura).', islands: outside, fix: 'pack' });
+  if (outside.length) out.push({ id: 'outside', sev: 'erro', title: 'Ilhas fora do espaço 0–1', desc: 'Essas áreas ficam sem textura ou repetem a textura.', islands: outside, fix: 'pack' });
   // faces viradas: ilha inteira virada x dobras
   const flippedIsl = [], folded = [];
   for (const i of leaders) {
@@ -246,16 +246,16 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
     if (tot <= 0) continue;
     if (neg / tot > 0.5) flippedIsl.push(i); else if (neg / tot > 0.002) folded.push(i);
   }
-  if (flippedIsl.length && flippedIsl.length === leaders.length) out.push({ id: 'flipped', sev: 'info', title: 'UV inteira espelhada', desc: 'Todas as ilhas estão viradas do mesmo jeito: é o jeito do programa que exportou. No bake não muda nada.', islands: flippedIsl, fix: 'flip' });
-  else if (flippedIsl.length) out.push({ id: 'flipped', sev: 'aviso', title: 'Ilhas viradas (espelhadas)', desc: 'No bake não dá problema (o TexBaked acerta o normal map delas), mas outros programas podem inverter o relevo.', islands: flippedIsl, fix: 'flip' });
-  if (folded.length) out.push({ id: 'folded', sev: 'erro', title: 'Ilhas dobradas', desc: 'Parte da ilha passa por cima dela mesma: a textura aparece repetida e torta.', islands: folded, fix: 'unwrap' });
+  if (flippedIsl.length && flippedIsl.length === leaders.length) out.push({ id: 'flipped', sev: 'info', title: 'UV inteira invertida', desc: 'Todas as ilhas têm a mesma orientação invertida (convenção do exportador). Sem impacto no bake.', islands: flippedIsl, fix: 'flip' });
+  else if (flippedIsl.length) out.push({ id: 'flipped', sev: 'aviso', title: 'Ilhas invertidas', desc: 'Sem impacto no bake (o TexBaked corrige o normal map), mas outros programas podem inverter o relevo.', islands: flippedIsl, fix: 'flip' });
+  if (folded.length) out.push({ id: 'folded', sev: 'erro', title: 'Ilhas dobradas', desc: 'A ilha se sobrepõe a si mesma: a textura aparece duplicada e distorcida.', islands: folded, fix: 'unwrap' });
   // faces degeneradas
   const degen = [];
   mesh.faces.forEach((f, fi) => { if (Math.abs(mesh.faceAreaUV(fi)) < 1e-12 && mesh.faceArea3D(fi) > 1e-12) degen.push(fi); });
-  if (degen.length) out.push({ id: 'degen', sev: 'erro', title: 'Faces sem área na UV', desc: 'Viraram uma linha ou um ponto: ficam com uma cor só, esticada.', faces: degen, islands: [...new Set(degen.map(f => isl[mesh.faceIsland[f]]))], fix: 'unwrap' });
+  if (degen.length) out.push({ id: 'degen', sev: 'erro', title: 'Faces degeneradas', desc: 'Faces com área zero na UV (linha ou ponto) recebem uma única cor esticada.', faces: degen, islands: [...new Set(degen.map(f => isl[mesh.faceIsland[f]]))], fix: 'unwrap' });
   // ilhas minúsculas
   const tiny = leaders.filter(i => { const b = islandBounds(mesh, i); return Math.max(b.w, b.h) < 2.5 * px; });
-  if (tiny.length) out.push({ id: 'tiny', sev: 'aviso', title: 'Ilhas minúsculas', desc: `Menores que 3 pixels a ${texSize}px: viram uma cor só.`, islands: tiny, fix: 'equalize' });
+  if (tiny.length) out.push({ id: 'tiny', sev: 'aviso', title: 'Ilhas muito pequenas', desc: `Menores que 3 pixels em ${texSize}px: perdem todo o detalhe.`, islands: tiny, fix: 'equalize' });
   // densidade muito diferente
   const off = [];
   for (const mt of new Set(leaders.map(i => mesh.faces[i.faces[0]].mat ?? 0))) {
@@ -266,7 +266,7 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
     for (const i of L) { const d = texelDensity(mesh, i, texSize) / (i.importance || 1); if (d > 0 && (d / med > 1.4 || med / d > 1.4)) off.push(i); }
   }
   {
-    if (off.length) out.push({ id: 'density', sev: 'aviso', title: 'Densidade desigual', desc: 'Algumas ilhas têm bem mais ou bem menos pixels por metro que as outras.', islands: off, fix: 'equalize' });
+    if (off.length) out.push({ id: 'density', sev: 'aviso', title: 'Densidade de texel desigual', desc: 'Algumas ilhas têm densidade muito acima ou abaixo da média.', islands: off, fix: 'equalize' });
   }
   // sobreposição e margem (rasteriza num grid, um por material: cada material é uma textura)
   const G = Math.min(1024, Math.max(256, texSize));
@@ -312,25 +312,25 @@ export function findProblems(mesh, { texSize = 1024, marginPx = 4, vis = null } 
   }
   if (ov.length) {
     const ids = new Set(); ov.forEach(p => p.forEach(x => ids.add(x)));
-    out.push({ id: 'overlap', sev: 'erro', title: 'Ilhas sobrepostas', desc: `${ov.length} par(es) de ilhas dividindo os mesmos pixels sem ser espelho de propósito.`, islands: [...ids].map(i => isl[i]), fix: 'pack' });
+    out.push({ id: 'overlap', sev: 'erro', title: 'Ilhas sobrepostas', desc: `${ov.length} par(es) de ilhas compartilhando pixels sem espelhamento intencional.`, islands: [...ids].map(i => isl[i]), fix: 'pack' });
   }
   if (stacked.length) {
     const ids = new Set(); stacked.forEach(p => p.forEach(x => ids.add(x)));
-    out.push({ id: 'stacked', sev: 'info', title: 'Partes empilhadas de propósito', desc: `${stacked.length} par(es) de ilhas iguais uma em cima da outra (espelho ou cópia para economizar textura). Tudo bem, mas no bake as duas recebem a mesma luz.`, islands: [...ids].map(i => isl[i]), fix: 'unstack' });
+    out.push({ id: 'stacked', sev: 'info', title: 'Sobreposição intencional', desc: `${stacked.length} par(es) de ilhas idênticas sobrepostas (espelhamento ou cópia). Válido, mas as duas recebem a mesma iluminação no bake.`, islands: [...ids].map(i => isl[i]), fix: 'unstack' });
     // ilha virada que faz parte de um espelho de propósito não é problema
     const fl = out.find(p => p.id === 'flipped');
     if (fl) { fl.islands = fl.islands.filter(i => !ids.has(isl.indexOf(i))); if (!fl.islands.length) out.splice(out.indexOf(fl), 1); }
   }
-  if (close.size && !ov.length) out.push({ id: 'margin', sev: 'aviso', title: `Margem menor que ${marginPx}px`, desc: 'Ilhas muito juntas: a cor de uma vaza na outra quando o jogo diminui a textura.', islands: [...close].map(i => isl[i]), fix: 'pack' });
+  if (close.size && !ov.length) out.push({ id: 'margin', sev: 'aviso', title: `Margem menor que ${marginPx}px`, desc: 'Ilhas muito próximas: as cores vazam entre elas nos mipmaps.', islands: [...close].map(i => isl[i]), fix: 'pack' });
   // uso da textura
   let cov = 0; for (const i of leaders) cov += islandAreas(mesh, i).a2;
   cov /= mats.length;
-  if (cov < 0.5 && !outside.length) out.push({ id: 'usage', sev: 'aviso', title: `Só ${Math.round(cov * 100)}% da textura usada`, desc: 'Sobra espaço: dá para deixar tudo maior e mais nítido.', islands: [], fix: 'pack' });
+  if (cov < 0.5 && !outside.length) out.push({ id: 'usage', sev: 'aviso', title: `Aproveitamento de ${Math.round(cov * 100)}%`, desc: 'Espaço livre na textura: um empacotamento melhor aumenta a resolução.', islands: [], fix: 'pack' });
   // costuras muito à vista (se a visibilidade já foi calculada)
   if (vis) {
     const seen = [];
     mesh.edges.forEach((e, ei) => { if (e.cut && e.faces.length > 1 && edgeVisibility(mesh, vis, e) > 0.55) seen.push(ei); });
-    if (seen.length) out.push({ id: 'seams', sev: 'aviso', title: 'Costuras bem à vista', desc: `${seen.length} aresta(s) de costura em lugar que o jogador vê muito.`, edges: seen, fix: 'hide' });
+    if (seen.length) out.push({ id: 'seams', sev: 'aviso', title: 'Costuras expostas', desc: `${seen.length} aresta(s) de costura em áreas de alta visibilidade.`, edges: seen, fix: 'hide' });
   }
   return out;
 }

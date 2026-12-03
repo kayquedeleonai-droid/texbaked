@@ -215,9 +215,9 @@ export class RetopoTool {
     const t1 = norm(sub(this.R.v[vs[0]], c)), t2 = cross(n, t1);
     const ord = vs.slice().sort((a, b) => { const pa = sub(this.R.v[a], c), pb = sub(this.R.v[b], c); return Math.atan2(dot(pa, t2), dot(pa, t1)) - Math.atan2(dot(pb, t2), dot(pb, t1)); });
     const fi = this.R.addFace(ord);
-    if (fi < 0) this.toast('Essa face já existe.');
+    if (fi < 0) this.toast('Esta face já existe.');
   }
-  fillPending() { if (this.pending.length === 3) { this.push(); this._makeFace(this.pending); this.pending = []; this.refresh(); } else this.toast('Para triângulo, marque 3 pontos e aperte F.'); }
+  fillPending() { if (this.pending.length === 3) { this.push(); this._makeFace(this.pending); this.pending = []; this.refresh(); } else this.toast('Para criar um triângulo, marque 3 vértices e pressione F.'); }
 
   _drag(onMove, onUp) {
     this._dragging = true;
@@ -236,7 +236,7 @@ export class RetopoTool {
       if (!moved) { this.push(); const nf = this.R.f.length; this._addPending(v); if (this.R.f.length === nf) this.undo.pop(); return; }
       // soltou em cima de outro ponto: solda
       const w = this._pickVertExcept(ev, v);
-      if (w >= 0) { this.R.weld(w, v); this.toast('Pontos soldados.'); }
+      if (w >= 0) { this.R.weld(w, v); this.toast('Vértices soldados.'); }
     });
   }
   _pickVertExcept(e, skip) { const keep = this.R.v[skip]; this.R.v[skip] = null; const w = this._pickVert(e, 9); this.R.v[skip] = keep; return w; }
@@ -273,7 +273,7 @@ export class RetopoTool {
     this._ringDrag = { a: [x, y], b: [x, y], ra: this._ray(e), rb: null };
     this._drag(ev => { const [, , x2, y2] = this._ndc(ev); this._ringDrag.b = [x2, y2]; this._ringDrag.rb = this._ray(ev); this._drawEllipse(); }, ev => {
       const d = this._ringDrag; this._ringDrag = null; this._drawEllipse();
-      if (!d.rb || Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]) < 10) return this.toast('Arraste uma linha atravessando a parte (braço, cano, perna).');
+      if (!d.rb || Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]) < 10) return this.toast('Arraste uma linha atravessando a seção (braço, cano, perna).');
       // raio do meio: escolhe qual pedaço do corte é o certo
       const r = this.view.canvas.getBoundingClientRect();
       const mid = { clientX: r.left + (d.a[0] + d.b[0]) / 2, clientY: r.top + (d.a[1] + d.b[1]) / 2 };
@@ -296,7 +296,7 @@ export class RetopoTool {
     const { ra, rb, rm } = params;
     const n = norm(cross(ra.d, sub(add(rb.o, rb.d), ra.o)));
     const loops = this.bvh.slice(n, dot(n, ra.o));
-    if (!loops.length) return this.toast('O corte não pegou nada da referência.');
+    if (!loops.length) return this.toast('O plano de corte não intersecta a referência.');
     // pedaço mais perto do ponto do meio (onde o raio do meio bate) ou do raio do meio
     const hm = this.bvh.raycast(rm.o, rm.d);
     const score = L => {
@@ -317,11 +317,11 @@ export class RetopoTool {
     const prev = this.rings[this.rings.length - 1];
     if (this.opt.autoBridge && prev && prev.closed === ring.closed && prev.ids.every(i => this.R.alive(i))) {
       if (prev.ids.length === ids.length) { this.bridge(prev, ring); bridged = true; }
-      else this.toast(`Anel com ${ids.length} pontos e o anterior com ${prev.ids.length}: não liguei. Use a mesma quantidade para a ponte.`);
+      else this.toast(`Loop com ${ids.length} segmentos e anterior com ${prev.ids.length}: bridge não aplicado. Use o mesmo número de segmentos.`);
     }
     this.rings.push(ring);
     this.refresh();
-    if (!redo) this.toast(`Anel com ${N} pontos${loop.closed ? '' : ' (aberto: a referência tem borda aqui)'}${bridged ? `, ligado ao anterior com ${this.opt.bridgeSegs} anel(is) no meio` : ''}.`);
+    if (!redo) this.toast(`Loop de ${N} segmentos${loop.closed ? '' : ' (aberto: a referência tem borda nesta seção)'}${bridged ? `, bridge com ${this.opt.bridgeSegs} loop(s) intermediário(s)` : ''}.`);
   }
   // refaz o último anel com a contagem/pontes novas
   redoLastRing() {
@@ -352,15 +352,15 @@ export class RetopoTool {
     if (segs) relaxVerts(this.R, this.bvh, rows.slice(1, -1).flat(), { strength: 0.4, iters: 2 });
   }
   bridgeLast() {
-    if (this.rings.length < 2) return this.toast('Faça dois anéis primeiro.');
+    if (this.rings.length < 2) return this.toast('Crie dois loops primeiro.');
     const A = this.rings[this.rings.length - 2], B = this.rings[this.rings.length - 1];
-    if (A.ids.length !== B.ids.length) return this.toast(`Quantidades diferentes (${A.ids.length} e ${B.ids.length}).`);
+    if (A.ids.length !== B.ids.length) return this.toast(`Número de segmentos diferente (${A.ids.length} e ${B.ids.length}).`);
     this.push(); this.bridge(A, B); this.lastRing = null; this.refresh();
   }
   // tampa a ponta de um anel fechado: quads em leque até um ponto no meio (com contagem par fica tudo quad)
   capLast() {
     const ring = this.rings[this.rings.length - 1];
-    if (!ring || !ring.closed) return this.toast('Tampar funciona no último anel (fechado).');
+    if (!ring || !ring.closed) return this.toast('O cap é aplicado ao último loop fechado.');
     this.push();
     const ids = ring.ids, n = ids.length;
     const c0 = mul(ids.reduce((s, i) => add(s, this.R.v[i]), [0, 0, 0]), 1 / n);
@@ -385,7 +385,7 @@ export class RetopoTool {
       for (let k = 0; k < n; k++) this.R.addFace([ids[k], ids[(k + 1) % n], ci]);
     }
     this.rings.pop(); this.lastRing = null; this.refresh();
-    this.toast(n % 2 === 0 && n >= 6 ? 'Ponta tampada só com quads.' : 'Ponta tampada (contagem ímpar: ficou com triângulos).');
+    this.toast(n % 2 === 0 && n >= 6 ? 'Cap aplicado somente com quads.' : 'Cap aplicado (número ímpar de segmentos: inclui triângulos).');
   }
 
   // ---------- pincel de relaxar ----------
@@ -416,7 +416,7 @@ export class RetopoTool {
     if (this.opt.symmetry) this.keepHalf();
     this.refresh();
     const s = this.R.stats();
-    this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas abertas' : 'fechado'} (${r.ms} ms).`);
+    this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'} (${r.ms} ms).`);
   }
   // com simetria: fica só com o lado positivo (o outro é espelhado ao usar)
   keepHalf() {

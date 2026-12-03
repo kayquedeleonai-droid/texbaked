@@ -66,7 +66,7 @@ export class UVEditor {
   }
   undoStep(d) {
     const from = d < 0 ? this.undo : this.redo, to = d < 0 ? this.redo : this.undo;
-    const st = from.pop(); if (!st) return this.toast(d < 0 ? 'Nada para desfazer na UV.' : 'Nada para refazer na UV.');
+    const st = from.pop(); if (!st) return this.toast(d < 0 ? 'Nada para desfazer.' : 'Nada para refazer.');
     to.push({ s: this.mesh.snapshot(), label: st.label });
     this.mesh.restore(st.s);
     this.changed(false);
@@ -100,52 +100,52 @@ export class UVEditor {
   targetIslands() { const s = this.selectedIslands(); return s.length ? s : this.mesh.islands; }
 
   markSeams(flag) {
-    if (!this.sel.edges.size) return this.toast('Selecione arestas (modo Aresta) para ' + (flag ? 'cortar.' : 'tirar a costura.'));
-    this.op(flag ? 'Cortar costura' : 'Tirar costura', () => { for (const ei of this.sel.edges) if (this.mesh.edges[ei].faces.length > 1) this.mesh.edges[ei].cut = flag; });
+    if (!this.sel.edges.size) return this.toast('Selecione arestas (modo Aresta) para ' + (flag ? 'marcar a costura.' : 'limpar a costura.'));
+    this.op(flag ? 'Marcar costura' : 'Limpar costura', () => { for (const ei of this.sel.edges) if (this.mesh.edges[ei].faces.length > 1) this.mesh.edges[ei].cut = flag; });
   }
   // abre as ilhas tocadas pela seleção (ou tudo) com as costuras marcadas
   unwrap(all = false) {
-    this.op('Abrir', () => {
+    this.op('Unwrap', () => {
       const m = this.mesh;
       const before = all ? null : new Set(this.selectedIslands().flatMap(i => i.faces));
       m.rebuildFromCuts();
       const isl = m.computeIslands().filter(i => !before || i.faces.some(f => before.has(f)));
       for (const i of isl) lscm(m, i);
       pack(m, this.leaders(all || !before ? m.islands : isl), this.packOpts());
-      this.toast(`${isl.length} ilha(s) aberta(s).`);
+      this.toast(`Unwrap aplicado: ${isl.length} ilha(s).`);
     });
   }
   smart(angle, hideDir) {
-    this.op('Abrir inteligente', () => {
+    this.op('Unwrap automático', () => {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
       clearMirror(this.mesh);
       const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts(), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12 });
       const sym = faceSet ? null : detectSymmetry(this.mesh);
-      this.toast(`Abertura inteligente: ${r.islands} ilhas, ${r.cylinders} cilindro(s) achado(s)${r.rectified ? `, ${r.rectified} virou retângulo` : ''}.${sym && sym.score >= 0.9 && !this.autoMirror ? ` O modelo é ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a nitidez.` : ''}`);
+      this.toast(`Unwrap automático: ${r.islands} ilhas, ${r.cylinders} cilindro(s) detectado(s)${r.rectified ? `, ${r.rectified} retificado(s)` : ''}.${sym && sym.score >= 0.9 && !this.autoMirror ? ` Modelo ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a resolução efetiva.` : ''}`);
       this._symAfter = sym;
     });
     this.autoMirrorAfter();
   }
   autoSeams(angle) {
-    this.op('Costuras automáticas', () => { const n = smartSeams(this.mesh, angle, this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null); this.toast(`${n} regiões. Agora clique em Abrir.`); });
+    this.op('Costuras por ângulo', () => { const n = smartSeams(this.mesh, angle, this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null); this.toast(`${n} regiões definidas. Execute o unwrap.`); });
   }
   rectifySel() {
     const isl = this.selectedIslands();
-    if (!isl.length) return this.toast('Selecione a ilha (modo Ilha) que quer retificar.');
+    if (!isl.length) return this.toast('Selecione a ilha a retificar (modo Ilha).');
     this.op('Retificar', () => {
       let ok = 0, msg = '';
       for (const i of isl) { const r = rectify(this.mesh, i); if (r.ok) ok++; else msg = r.reason; }
       if (ok) pack(this.mesh, this.leaders(), { ...this.packOpts(), normalize: true });
-      this.toast(ok ? `${ok} ilha(s) retificada(s) na proporção real.` : msg);
+      this.toast(ok ? `${ok} ilha(s) retificada(s) com a proporção real.` : msg);
     });
   }
   weld() {
     const edges = [...this.sel.edges].filter(ei => this.mesh.edges[ei].faces.length > 1);
-    if (!edges.length) return this.toast('Selecione uma aresta de costura (vermelha) para costurar as duas ilhas.');
-    this.op('Costurar (weld)', () => { for (const ei of edges) stitchEdge(this.mesh, ei); this.toast(`Costurado: ${edges.length} aresta(s).`); });
+    if (!edges.length) return this.toast('Selecione uma aresta de costura (vermelha) para soldar as duas ilhas.');
+    this.op('Soldar (weld)', () => { for (const ei of edges) stitchEdge(this.mesh, ei); this.toast(`Solda aplicada: ${edges.length} aresta(s).`); });
   }
   equalize() { this.op('Igualar densidade', () => { equalizeDensity(this.mesh, this.leaders(this.targetIslands()), { useImportance: true }); }); }
-  packAll() { this.op('Organizar', () => { pack(this.mesh, this.leaders(), this.packOpts()); }); }
+  packAll() { this.op('Empacotar', () => { pack(this.mesh, this.leaders(), this.packOpts()); }); }
 
   // ---------- costuras onde ninguém vê ----------
   computeVisibility(opts) {
@@ -169,7 +169,7 @@ export class UVEditor {
   hiddenUnwrap(angle, opts, cylinders = true) {
     const ms = this.computeVisibility(opts);
     const before = this.seamStats();
-    this.op('Abrir com costuras escondidas', () => {
+    this.op('Unwrap por visibilidade', () => {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
       if (opts.placement === 'fps') {
         // arma na mão: o que aparece na tela ganha mais pixels, o lado de baixo/de dentro ganha menos
@@ -181,7 +181,7 @@ export class UVEditor {
       const r = smartUnwrap(this.mesh, { angle, cylinders, faceSet, faceVis: vis, edgeVis: e => edgeVisibility(this.mesh, vis, e), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12, packOpts: this.packOpts() });
       const after = this.seamStats();
       const gain = before && before.visLen > 1e-6 && before.n ? Math.round((1 - after.visLen / before.visLen) * 100) : null;
-      this.toast(`Costuras escondidas: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` ${gain >= 0 ? gain + '% menos' : -gain + '% mais'} costura à vista que antes.` : ''}${opts.placement === 'fps' ? ' O que aparece na tela ganhou até 2× mais pixels.' : ''} (visibilidade em ${Math.round(ms)} ms)`);
+      this.toast(`Unwrap por visibilidade: ${r.islands} ilhas, ${r.cylinders} cilindro(s).${gain != null ? ` Costura visível ${gain >= 0 ? gain + '% menor' : -gain + '% maior'} que a anterior.` : ''}${opts.placement === 'fps' ? ' Áreas visíveis em 1ª pessoa com até 2× de densidade.' : ''} (visibilidade: ${Math.round(ms)} ms)`);
       this._symAfter = faceSet ? null : detectSymmetry(this.mesh);
     });
     this.autoMirrorAfter();
@@ -200,7 +200,7 @@ export class UVEditor {
   }
   mirror(side = 1) {
     const sym = this.sym || this.detectMirror();
-    if (!sym || sym.score < 0.6) return this.toast(`Não achei simetria suficiente (melhor eixo: ${sym ? Math.round(sym.score * 100) : 0}% dos vértices).`);
+    if (!sym || sym.score < 0.6) return this.toast(`Simetria insuficiente (melhor eixo: ${sym ? Math.round(sym.score * 100) : 0}% dos vértices).`);
     this.op('Espelhar UV', () => {
       const r = applyMirror(this.mesh, sym, side);
       const isl = this.mesh.computeIslands();
@@ -208,12 +208,12 @@ export class UVEditor {
       pack(this.mesh, this.leaders(isl), this.packOpts());
       syncFollowers(this.mesh);
       const ax = 'XYZ'[sym.axis];
-      this.toast(`Espelhado no eixo ${ax}: ${r.followers} faces usam a UV da outra metade${r.crossing ? ` (${r.crossing} faces cruzam o meio e ficaram normais)` : ''}. Detalhes assimétricos (texto, número) vão aparecer espelhados.`);
+      this.toast(`Espelhamento no eixo ${ax}: ${r.followers} faces compartilham a UV da outra metade${r.crossing ? ` (${r.crossing} faces no plano de simetria mantidas)` : ''}. Detalhes assimétricos (textos, números) aparecerão invertidos.`);
     });
   }
   unmirror() {
-    if (!this.mesh.follow?.size) return this.toast('Nada espelhado.');
-    this.op('Desfazer espelho', () => {
+    if (!this.mesh.follow?.size) return this.toast('Nenhum espelhamento ativo.');
+    this.op('Remover espelhamento', () => {
       const fol = this.mesh.computeIslands().filter(i => isFollowerIsland(this.mesh, i));
       clearMirror(this.mesh);
       for (const i of fol) lscm(this.mesh, i);
@@ -237,7 +237,7 @@ export class UVEditor {
   }
   fixProblem(p) {
     const m = this.mesh;
-    const label = { unstack: 'Separar empilhadas', pack: 'Organizar', flip: 'Desvirar', unwrap: 'Reabrir', equalize: 'Igualar e organizar', hide: 'Esconder costuras' }[p.fix];
+    const label = { unstack: 'Separar sobrepostas', pack: 'Empacotar', flip: 'Corrigir orientação', unwrap: 'Refazer unwrap', equalize: 'Igualar densidade e empacotar', hide: 'Unwrap por visibilidade' }[p.fix];
     if (p.fix === 'hide') return this.hiddenUnwrap(this.lastAngle || 66, this.visOpts || { placement: 'floor' });
     this.op(label, () => {
       if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
@@ -259,8 +259,8 @@ export class UVEditor {
   }
   fixAll() {
     const ps = this.checkProblems().filter(p => p.fix !== 'hide' && p.sev !== 'info');
-    if (!ps.length) return this.toast('Nenhum problema para consertar.');
-    this.op('Consertar tudo', () => {
+    if (!ps.length) return this.toast('Nenhum problema a corrigir.');
+    this.op('Corrigir tudo', () => {
       const m = this.mesh;
       for (const p of ps) {
         if (p.fix === 'flip') for (const i of p.islands) { const b = islandBounds(m, i), cx = (b.x0 + b.x1) / 2; transformIsland(m, i, ([u, v]) => [2 * cx - u, v]); }
@@ -270,10 +270,10 @@ export class UVEditor {
       pack(m, this.leaders(), this.packOpts());
     });
     const left = this.checkProblems().filter(p => p.sev === 'erro').length;
-    this.toast(left ? `Sobrou ${left} problema(s) que precisam de você.` : `Consertado: ${ps.length} tipo(s) de problema.`);
+    this.toast(left ? `${left} problema(s) exigem ajuste manual.` : `Corrigido: ${ps.length} tipo(s) de problema.`);
   }
-  rotate(deg) { this.op('Girar', () => { for (const i of this.targetIslands()) rotateIsland(this.mesh, i, deg * Math.PI / 180); }); }
-  straighten() { this.op('Endireitar', () => { for (const i of this.targetIslands()) minAreaRotate(this.mesh, i, false); }); }
+  rotate(deg) { this.op('Rotacionar', () => { for (const i of this.targetIslands()) rotateIsland(this.mesh, i, deg * Math.PI / 180); }); }
+  straighten() { this.op('Alinhar', () => { for (const i of this.targetIslands()) minAreaRotate(this.mesh, i, false); }); }
   flip(axis) {
     this.op('Espelhar', () => {
       for (const i of this.targetIslands()) {
@@ -287,10 +287,10 @@ export class UVEditor {
   }
   setImportance(val) {
     const isl = this.selectedIslands();
-    if (!isl.length) return this.toast('Selecione as ilhas que mais aparecem e dê mais importância a elas.');
-    this.op('Importância', () => { for (const i of isl) for (const f of i.faces) this.mesh.importance[f] = val; });
+    if (!isl.length) return this.toast('Selecione as ilhas que devem receber o peso de texel.');
+    this.op('Peso de texel', () => { for (const i of isl) for (const f of i.faces) this.mesh.importance[f] = val; });
   }
-  trisToQuads() { this.op('Triângulos → quads', () => { const n0 = this.mesh.faces.length; this.mesh.trisToQuads(); this.sel.edges.clear(); this.sel.faces.clear(); this.toast(`${n0 - this.mesh.faces.length} pares viraram quads.`); }); }
+  trisToQuads() { this.op('Triângulos → quads', () => { const n0 = this.mesh.faces.length; this.mesh.trisToQuads(); this.sel.edges.clear(); this.sel.faces.clear(); this.toast(`${n0 - this.mesh.faces.length} pares convertidos em quads.`); }); }
   packOpts() { const ts = this.getTexSize(); return { margin: (this.marginPx ?? 4) / ts, rotate: this.allowRotate ?? true, normalize: this.keepDensity ?? true, useImportance: true, texSize: ts, minPx: this.minPx ?? 6 }; }
 
   // seleção
