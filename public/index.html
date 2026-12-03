@@ -19,7 +19,7 @@
       <span class="name"><b>TEX</b><span class="forge">BAKED</span></span>
       <span class="by">by CubeForge</span>
     </div>
-    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button><button data-v="map">MAPA</button></div>
+    <div class="seg ws" id="ws" title="Área de trabalho"><button data-v="bake" class="on">BAKE</button><button data-v="uv">UV</button><button data-v="retopo">RETOPO</button><button data-v="map">MAPA</button></div>
     <div class="proj">
       <button class="projname" id="projName" title="Clique para renomear o projeto">Projeto sem nome</button>
       <span class="saved" id="projSaved"></span>
@@ -218,6 +218,40 @@
     <section class="sec">
       <h3>Ambiente</h3>
       <div id="mapEnvCtl"></div>
+    </section>
+  </aside>
+  <aside class="panel right" id="rtPanel" hidden>
+    <section class="sec">
+      <h2><span class="num">RT</span> Retopologia</h2>
+      <div class="uvstats" id="rtStats">Escolha a referência.</div>
+    </section>
+    <section class="sec">
+      <h3>Referência</h3>
+      <div class="info" id="rtRefInfo">—</div>
+      <div class="btns"><button data-rt="refModel">Modelo carregado</button><button data-rt="refHigh">High poly</button><button data-rt="refFile">Abrir arquivo…</button><input type="file" id="fileRtRef" accept=".obj,.fbx,.glb,.gltf" hidden></div>
+    </section>
+    <section class="sec">
+      <h3>Ferramenta</h3>
+      <div class="seg full" id="rtMode"><button data-v="draw" class="on" title="Tecla Q">✎ Desenhar</button><button data-v="ring" title="Tecla E">◯ Anel</button><button data-v="relax" title="Tecla R">≈ Relaxar</button></div>
+      <p class="tip" id="rtTip"></p>
+      <div id="rtRingCtl"></div>
+      <div class="btns" id="rtRingBtns"><button data-rt="bridge" title="Liga os dois últimos anéis com quads">⇄ Ligar 2 últimos anéis</button><button data-rt="cap" title="Fecha a ponta do último anel (contagem par = só quads)">◉ Tampar ponta</button></div>
+      <div id="rtBrushCtl"></div>
+    </section>
+    <section class="sec">
+      <h3>Remesh automático</h3>
+      <p class="tip">Cobre o modelo inteiro de quads grudados na superfície, alinhados aos eixos do modelo.</p>
+      <div id="rtRemeshCtl"></div>
+      <button class="bigbtn" data-rt="remesh">⚡ Remesh automático</button>
+    </section>
+    <section class="sec">
+      <h3>Opções</h3>
+      <div id="rtOptCtl"></div>
+      <div class="btns"><button data-rt="relaxAll">Relaxar tudo</button><button data-rt="clear">Limpar</button></div>
+    </section>
+    <section class="sec bake">
+      <button class="bakebtn" data-rt="apply" title="Vira o modelo do bake (abre direto na UV) e a referência vira o high poly"><span>USAR NO BAKE</span><small>vira o low poly</small></button>
+      <div class="btns"><button data-rt="undo" title="Ctrl+Z">Desfazer</button><button data-rt="redo" title="Ctrl+Shift+Z">Refazer</button><button data-rt="obj">Baixar OBJ</button></div>
     </section>
   </aside>
   <aside class="panel right" id="uvPanel" hidden>

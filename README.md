@@ -57,3 +57,11 @@ Teste do servidor sem Painter: `python texbaked_link.py PASTA_COM_TEXTURAS PASTA
 
 ## Licenças
 three.js: MIT. Fontes Teko e Barlow Semi Condensed: SIL OFL (`public/assets/fonts`). Código do TexBaked © Kayque Deleon / CubeForge.
+
+### Retopologia (aba RETOPO)
+- **Referência:** o modelo carregado, o high poly ou qualquer OBJ/FBX/GLB.
+- **Desenhar (quad draw):** clique na superfície põe pontos; 4 pontos = 1 quad; reaproveita pontos existentes; F com 3 pontos = triângulo; Ctrl+arrastar uma borda estende a faixa; arrastar ponto move grudado na superfície (soltar em cima de outro solda); Shift+clique apaga.
+- **Anel:** arraste uma linha atravessando braço/cano/perna → corte da referência por plano vira um anel com N pontos (roda do mouse durante o arraste muda N; o slider refaz o último anel). **Ponte automática** liga cada anel novo no anterior com anéis no meio grudados na superfície. Tampar ponta (contagem par = só quads).
+- **Relaxar:** pincel que regulariza os quads sem sair da superfície.
+- **Remesh automático:** só quads (surface nets numa grade alinhada aos eixos principais do modelo + Catmull-Clark + relaxar grudado na superfície); fluxo Bruto/Bom/Liso.
+- **Simetria** X/Y/Z, raio-X, desfazer, baixar OBJ e **Usar no bake**: a retopologia vira o modelo (abre direto na UV com abertura automática) e a referência vira o high poly.

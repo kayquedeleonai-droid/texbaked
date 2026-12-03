@@ -5,6 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { zipSync } from 'three/addons/libs/fflate.module.js';
 import { loadModelFile, loadRoot, buildModel, classifyTexture, matchGroupToSet, CHANNELS, extractGLBTextures } from './model.js';
+import { RetopoTool } from './retopo/tool.js';
 import { UVEditor, UVMesh } from './uv/editor.js';
 import { Baker, QUALITY, MAX_LIGHTS } from './baker.js';
 import { Viewport } from './viewport.js';
@@ -992,7 +993,7 @@ async function openHigh(file) {
   setBusy(`Lendo o high poly ${file.name}…`);
   try {
     const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true });
-    state.highFile = file;
+    state.highFile = file; state.highModel = m;
     baker.setHigh(m);
     S.high.enabled = true; syncAll();
     const info = $('#highInfo'); info.hidden = false;
@@ -1430,16 +1431,18 @@ async function loadUVMesh() {
   finally { setBusy(null); }
 }
 async function setWorkspace(ws) {
-  const cur = $('#app').classList.contains('uvmode') ? 'uv' : $('#app').classList.contains('mapmode') ? 'map' : 'bake';
+  const cur = $('#app').classList.contains('uvmode') ? 'uv' : $('#app').classList.contains('mapmode') ? 'map' : $('#app').classList.contains('rtmode') ? 'retopo' : 'bake';
   if (ws === cur) return;
-  if (ws !== 'bake' && !state.model) { toast('Carregue um modelo primeiro.'); return; }
+  if (ws !== 'bake' && ws !== 'retopo' && !state.model) { toast('Carregue um modelo primeiro.'); return; }
+  if (ws === 'retopo') { if (prog.active) stopBake(); if (!rt.bvh) rtPickDefaultRef(); }
   if (cur === 'uv' && uv.dirty && !confirm('A UV mudou e ainda não foi usada no bake. Sair mesmo assim? (Use "Usar esta UV" para aplicar.)')) return;
   if (ws === 'uv') {
     if (!(await loadUVMesh())) return;
     if (prog.active) stopBake();
   }
   if (ws !== 'bake') { setPaint(false); view.selectLight(-1); }
-  const isUV = ws === 'uv', isMap = ws === 'map';
+  const isUV = ws === 'uv', isMap = ws === 'map', isRT = ws === 'retopo';
+  $('#app').classList.toggle('rtmode', isRT); $('#rtPanel').hidden = !isRT;
   $('#app').classList.toggle('uvmode', isUV);
   $('#app').classList.toggle('mapmode', isMap);
   $('#uvPanel').hidden = !isUV; $('#uv2d').hidden = !isUV; $('#uvLabels').hidden = !isUV;
@@ -1447,7 +1450,8 @@ async function setWorkspace(ws) {
   $('#ws').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === ws));
   view.gizmos.visible = ws === 'bake' && $('#chkGizmos').checked;
   view.grid.visible = ws === 'bake' && $('#chkGrid').checked;
-  uv.setActive(isUV);
+  uv.setActive(isUV); rt.setActive(isRT);
+  if (!isUV && !isRT && !isMap) view.modelGroup.visible = true;
   if (cur === 'map' || isMap) enterMap(isMap);
   requestAnimationFrame(() => { view.resize(); uv.resize(); });
   if (ws === 'bake' && view.mode === 'flat') view.setMode('baked');
@@ -1583,6 +1587,14 @@ pct(acl);
 
 window.addEventListener('keydown', e => {
   if (e.target.closest('input,select,textarea') && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if ($('#app').classList.contains('rtmode')) {
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); rt.undoStep(k === 'y' || e.shiftKey ? 1 : -1); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+    const map = { q: () => setRtMode('draw'), e: () => setRtMode('ring'), r: () => setRtMode('relax'), f: () => rt.fillPending(), escape: () => { rt.pending = []; rt.refresh(); } };
+    if (map[k]) { e.preventDefault(); map[k](); }
+    return;
+  }
   if ($('#app').classList.contains('uvmode')) {
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); uv.undoStep(k === 'y' || e.shiftKey ? 1 : -1); return; }
@@ -1625,10 +1637,87 @@ function setBusy(msg) {
   let ov = document.getElementById('busyOv');
   if (!ov) { ov = document.createElement('div'); ov.id = 'busyOv'; ov.innerHTML = '<div class="spin"></div><b></b><small>Modelos pesados podem levar alguns segundos.</small>'; document.body.appendChild(ov); }
   ov.hidden = !msg; if (msg) ov.querySelector('b').textContent = msg;
-  document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; }
+  document.body.style.cursor = msg ? 'progress' : ''; if (msg) $('#barInfo').textContent = msg; else if (state.model) $('#barInfo').textContent = `${state.modelFile.name} · ${state.model.sets.map(s => s.name).join(', ')}`; else $('#barInfo').textContent = ''; }
+
+
+// ---------- RETOPOLOGIA ----------
+const rtState = { ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, remeshFaces: 1500, levels: 1, symmetry: false, symAxis: 0, xray: false };
+const rt = new RetopoTool({ view, toast, onChange: st => rtStats(st) });
+Object.assign(rt.opt, rtState);
+const rtTips = {
+  draw: 'Clique na superfície para pôr pontos: <b>4 pontos = 1 quad</b> (clique num ponto existente para reaproveitar). <kbd>F</kbd> com 3 pontos faz triângulo. <kbd>Ctrl</kbd>+arrastar uma borda <b>estende a faixa</b>. Arraste um ponto para mover (soltar em cima de outro solda). <kbd>Shift</kbd>+clique apaga. <kbd>Esc</kbd> limpa a marcação.',
+  ring: 'Arraste uma linha <b>atravessando</b> o braço, cano ou perna: vira um anel em volta dele. <b>Roda do mouse durante o arraste</b> muda a quantidade de pontos. Com ponte automática, cada anel novo liga no anterior. <kbd>Alt</kbd>+arrastar gira a câmera.',
+  relax: 'Passe o pincel para deixar os quads mais regulares, sem sair da superfície. <kbd>Alt</kbd>+arrastar gira a câmera.',
+};
+function setRtMode(m) {
+  rt.mode = m; $('#rtMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
+  $('#rtTip').innerHTML = rtTips[m];
+  $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring'; $('#rtBrushCtl').hidden = m !== 'relax';
+  rt.pending = []; rt.refresh();
+}
+$('#rtMode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setRtMode(b.dataset.v); });
+const rtRingRows = [
+  slider(null, 'Pontos no anel', 3, 48, 1, v => v, { get: () => rt.opt.ringCount, set: v => { rt.opt.ringCount = v; rt.redoLastRing(); }, kind: 'view', tip: 'Também dá para mudar com a roda do mouse enquanto arrasta. Mexer aqui refaz o último anel.' }),
+  slider(null, 'Anéis no meio', 0, 16, 1, v => v, { get: () => rt.opt.bridgeSegs, set: v => { rt.opt.bridgeSegs = v; rt.redoLastRing(); }, kind: 'view', tip: 'Quantos anéis a ponte cria entre um anel e o anterior. Mexer aqui refaz a última ponte.' }),
+  toggle(null, 'Ponte automática', { get: () => rt.opt.autoBridge, set: v => rt.opt.autoBridge = v, kind: 'view', tip: 'Cada anel novo é ligado com quads no anel anterior (mesma quantidade de pontos).' }),
+];
+rtRingRows.forEach(r => $('#rtRingCtl').appendChild(r));
+$('#rtBrushCtl').appendChild(slider(null, 'Tamanho do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
+[
+  slider(null, 'Quads', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AC, 300 a 1.500 quads costuma bastar.' }),
+  seg(null, 'Fluxo', [[0, 'Bruto'], [1, 'Bom'], [2, 'Liso']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Bom/Liso: gera mais grosso e subdivide. Bem menos polos (pontos com mais ou menos de 4 arestas), mas detalhe fino pode sumir.' }),
+].forEach(r => $('#rtRemeshCtl').appendChild(r));
+[
+  toggle(null, 'Simetria', { get: () => rt.opt.symmetry, set: v => { rt.opt.symmetry = v; rt.refresh(); }, kind: 'view', tip: 'Desenhe só um lado: o outro aparece em azul e é criado espelhado ao usar/baixar. Pontos perto do meio grudam no meio.' }),
+  seg(null, 'Eixo', [[0, 'X'], [1, 'Y'], [2, 'Z']], { get: () => rt.opt.symAxis, set: v => { rt.opt.symAxis = +v; rt.refresh(); }, kind: 'view' }),
+  toggle(null, 'Raio-X', { get: () => rt.opt.xray, set: v => { rt.opt.xray = v; rt.refresh(); }, kind: 'view', tip: 'Mostra e deixa pegar pontos do lado de trás.' }),
+].forEach(r => $('#rtOptCtl').appendChild(r));
+setRtMode('draw');
+
+function rtStats(st) {
+  const el = $('#rtStats'); if (!rt.bvh) { el.textContent = 'Escolha a referência.'; return; }
+  const k = st.mirrored ? 2 : 1, tris = st.tris3 * k;
+  el.innerHTML = `<span>Pontos: <b>${st.verts}</b></span><span>Quads: <b>${st.quads}</b>${st.tris ? ` · tri: <b>${st.tris}</b>` : ''}</span>
+    <span class="${st.poles > st.verts * 0.15 ? 'bad' : ''}" title="Pontos internos com mais ou menos de 4 arestas">Polos: <b>${st.poles}</b></span><span>Bordas abertas: <b>${st.open}</b></span>
+    <span class="${tris > 4000 ? 'bad' : tris ? 'good' : ''}" title="Triângulos que o jogo vai desenhar${st.mirrored ? ' (com o lado espelhado)' : ''}">No jogo: <b>${tris.toLocaleString('pt-BR')}</b> tri</span>${rt.pending.length ? `<span>Marcados: <b>${rt.pending.length}/4</b></span>` : ''}`;
+  rtRingRows[0].sync();
+}
+function rtRefInfo(name, m) { $('#rtRefInfo').innerHTML = `<b>${esc(name)}</b> · ${m.tris.toLocaleString('pt-BR')} triângulos`; }
+function rtPickDefaultRef() {
+  if (state.highModel) { rt.setReference(state.highModel, state.highFile); rtRefInfo(state.highFile.name + ' (high)', state.highModel); }
+  else if (state.model) { rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); }
+}
+async function rtOpenRef(file) {
+  setBusy(`Lendo ${file.name}…`);
+  try { const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true }); rt.setReference(m, file); rtRefInfo(file.name, m); if (!state.model) { view.bounds = m.bounds; view.frame(); } toast(`Referência: ${m.tris.toLocaleString('pt-BR')} triângulos.`, 'ok'); }
+  catch (e) { console.error(e); toast('Não consegui abrir: ' + e.message); }
+  finally { setBusy(null); }
+}
+$('#fileRtRef').addEventListener('change', e => { const f = e.target.files[0]; if (f) rtOpenRef(f); e.target.value = ''; });
+const RT_ACTIONS = {
+  refModel: () => { if (!state.model) return toast('Nenhum modelo carregado no bake.'); rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); },
+  refHigh: () => { if (!state.highModel) return toast('Nenhum high poly carregado (BAKE → 01 Modelo → High poly).'); rt.setReference(state.highModel, state.highFile); rtRefInfo(state.highFile.name + ' (high)', state.highModel); },
+  refFile: () => $('#fileRtRef').click(),
+  bridge: () => rt.bridgeLast(), cap: () => rt.capLast(),
+  remesh: () => { if (!rt.bvh) return toast('Escolha a referência.'); setBusy('Fazendo o remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
+  relaxAll: () => rt.relaxAll(), clear: () => rt.clear(),
+  undo: () => rt.undoStep(-1), redo: () => rt.undoStep(1),
+  obj: () => { const st = rt.R.stats(); if (!st.faces) return toast('A malha está vazia.'); saveBlob(new Blob([rt.result().toOBJ(rtName())], { type: 'text/plain' }), rtName() + '.obj'); },
+  apply: async () => {
+    const R = rt.result(), st = R.stats(); if (!st.faces) return toast('A malha está vazia.');
+    const refFile = rt.refFile, sameAsModel = refFile && state.modelFile === refFile;
+    const file = new File([R.toOBJ(rtName())], rtName() + '.obj', { type: 'text/plain' });
+    await openModel(file);
+    // a referência vira o high poly do bake (detalhe e sombra vêm dela)
+    if (refFile && (sameAsModel || refFile !== state.highFile)) await openHigh(refFile);
+    toast('Retopologia virou o modelo do bake. Faça a UV e depois o BAKE (a referência já está como high poly).', 'ok');
+  },
+};
+function rtName() { const n = (rt.refFile?.name || 'modelo').replace(/\.[^.]+$/, ''); return n.replace(/_high$/i, '') + '_low'; }
+$('#rtPanel').addEventListener('click', e => { const b = e.target.closest('[data-rt]'); if (b && RT_ACTIONS[b.dataset.rt]) RT_ACTIONS[b.dataset.rt](); });
 
 // para testes automatizados
-window.texbaked = { mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+window.texbaked = { rt, rtState, setRtMode, mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
   baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
   idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
 renderLights();

@@ -275,8 +275,8 @@ button.ghost.strong{color:var(--bone);border-color:var(--grime2)}
 .app.uvmode .vtools{display:none}
 .uvlabels span{position:absolute;bottom:8px;font-size:12.5px;color:var(--dim);background:rgba(9,9,9,.75);padding:2px 8px;border-radius:3px;pointer-events:none}
 .uvlabels .l3{left:10px} .uvlabels .l2{left:calc(50% + 10px)}
-#uvPanel .sec{padding:10px 14px}
-#uvPanel h3{font:600 17px/1 var(--display);letter-spacing:.05em;text-transform:uppercase;color:var(--dust);margin:0 0 7px;padding-top:2px}
+#uvPanel .sec,#rtPanel .sec{padding:10px 14px}
+#uvPanel h3,#rtPanel h3{font:600 17px/1 var(--display);letter-spacing:.05em;text-transform:uppercase;color:var(--dust);margin:0 0 7px;padding-top:2px}
 .seg.full{display:flex}.seg.full button{flex:1}
 .btns{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
 .btns button{background:var(--deep);border:1px solid var(--grime);border-radius:3px;padding:4px 9px;color:var(--bone);cursor:pointer;font-weight:600;font-size:13.5px}
@@ -323,3 +323,11 @@ button.ghost.strong{color:var(--bone);border-color:var(--grime2)}
 #busyOv small{color:var(--dim);font-size:12px}
 #busyOv .spin{width:26px;height:26px;border:3px solid var(--grime);border-top-color:var(--forge);border-radius:50%;animation:spin 0.8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.app.rtmode{grid-template-columns:0 1fr 340px}
+.app.rtmode #left,.app.rtmode #right{display:none}
+.app.rtmode #rtPanel{grid-area:right;display:flex}
+.app.rtmode .vtop .tabs,.app.rtmode .vtools,.app.rtmode .vbottom,.app.rtmode .brushbar,.app.rtmode .splitter,.app.rtmode .aclight{display:none!important}
+.rtoverlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4}
+#rtStats .bad{color:var(--forge)} #rtStats .good{color:var(--ok)}
+.app.rtmode .welcome{display:none!important}
