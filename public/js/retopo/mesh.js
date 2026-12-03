@@ -99,7 +99,11 @@ export class RMesh {
   toOBJ(name = 'retopo') {
     const idx = new Map(); let s = `# TexBaked · retopologia\no ${name}\n`;
     this.v.forEach((p, i) => { if (!p) return; idx.set(i, idx.size + 1); s += `v ${p[0].toFixed(6)} ${p[1].toFixed(6)} ${p[2].toFixed(6)}\n`; });
-    for (const f of this.f) if (f) s += 'f ' + f.map(i => idx.get(i)).join(' ') + '\n';
+    // normais suaves pela topologia (low de personagem: sem isso o Painter e o bake mostram cada quad de um tom)
+    const acc = this.v.map(p => p && [0, 0, 0]);
+    for (const f of this.f) if (f) { const fn = this.faceNormal(f), a = this.faceArea ? this.faceArea(f) : 1; for (const i of f) { acc[i][0] += fn[0] * a; acc[i][1] += fn[1] * a; acc[i][2] += fn[2] * a; } }
+    this.v.forEach((p, i) => { if (!p) return; const n = acc[i], l = Math.hypot(...n) || 1; s += `vn ${(n[0] / l).toFixed(5)} ${(n[1] / l).toFixed(5)} ${(n[2] / l).toFixed(5)}\n`; });
+    for (const f of this.f) if (f) s += 'f ' + f.map(i => `${idx.get(i)}//${idx.get(i)}`).join(' ') + '\n';
     return s;
   }
 }

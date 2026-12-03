@@ -409,6 +409,83 @@ export function faceStretch(mesh, island) {
 }
 
 // ---------- abertura inteligente completa ----------
+// Tubos de quads (retopo de personagem: braço, perna, tronco, pescoço). Num low poly de 8 lados as faces vizinhas
+// dobram 45°, então a busca por região lisa não acha o cilindro; aqui a topologia manda: anéis fechados de quads
+// (andando sempre pela aresta oposta) que se encostam formam o tubo, e a costura é uma coluna de arestas contínua.
+export function quadTubes(mesh, { inSet = null, hideDir = [0, 0, -1], minBands = 2 } = {}) {
+  const F = mesh.faces, E = mesh.edges, P = mesh.pos;
+  const ok = fi => F[fi].v.length === 4 && (!inSet || inSet.has(fi));
+  const across = (fi, ei) => { const fs = E[ei].faces; if (fs.length !== 2) return -1; const g = fs[0][0] === fi ? fs[1][0] : fs[0][0]; return ok(g) ? g : -1; };
+  const opp = (fi, ei) => { const k = F[fi].e.indexOf(ei); return F[fi].e[(k + 2) % 4]; };
+  // anéis fechados
+  const rings = [], seenDir = new Set();
+  for (let f0 = 0; f0 < F.length; f0++) {
+    if (!ok(f0)) continue;
+    for (const k of [0, 1]) {
+      const e0 = F[f0].e[k];
+      if (seenDir.has(f0 + ':' + e0)) continue;
+      const faces = [], rungs = [];
+      let f = f0, e = e0, closed = false;
+      for (let it = 0; it < 400; it++) {
+        faces.push(f); rungs.push(e); seenDir.add(f + ':' + e); seenDir.add(f + ':' + opp(f, e));
+        const eo = opp(f, e), g = across(f, eo);
+        if (g < 0) break;
+        if (g === f0) { closed = eo === e0; break; }
+        if (faces.includes(g)) break;
+        f = g; e = eo;
+      }
+      if (closed && faces.length >= 4) rings.push({ faces, rungs, side: new Set() });
+    }
+  }
+  if (!rings.length) return [];
+  // cada quad fica no anel mais curto (a volta do tubo, não o comprimento)
+  const owner = new Int32Array(F.length).fill(-1);
+  rings.sort((a, b) => a.faces.length - b.faces.length);
+  rings.forEach((r, ri) => { if (r.faces.some(f => owner[f] >= 0)) { r.dead = true; return; } r.faces.forEach(f => owner[f] = ri); });
+  const live = rings.filter(r => !r.dead);
+  // arestas laterais (os dois laços de arestas que limitam a faixa)
+  for (const r of live) { const rs = new Set(r.rungs); for (const f of r.faces) for (const ei of F[f].e) if (!rs.has(ei)) r.side.add(ei); }
+  // faixas vizinhas = mesmo número de faces e laço lateral em comum
+  const byEdge = new Map(); live.forEach((r, i) => r.side.forEach(ei => { (byEdge.get(ei) || byEdge.set(ei, []).get(ei)).push(i); }));
+  const par = live.map((_, i) => i), fd = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const adj = live.map(() => new Set());
+  for (const L of byEdge.values()) if (L.length === 2) { const [a, b] = L; if (live[a].faces.length === live[b].faces.length) { adj[a].add(b); adj[b].add(a); par[fd(a)] = fd(b); } }
+  const groups = new Map(); live.forEach((_, i) => { const g = fd(i); (groups.get(g) || groups.set(g, []).get(g)).push(i); });
+  const out = [];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  for (const G of groups.values()) {
+    if (G.length < minBands) continue;
+    // ordem ao longo do tubo
+    let start = G.find(i => [...adj[i]].filter(j => G.includes(j)).length <= 1) ?? G[0];
+    const order = [start], used = new Set([start]);
+    for (;;) { const nx = [...adj[order[order.length - 1]]].find(j => !used.has(j)); if (nx === undefined) break; order.push(nx); used.add(nx); }
+    if (order.length < G.length) continue; // ramificado: deixa para o caminho normal
+    const faces = order.flatMap(i => live[i].faces);
+    // eixo: da primeira para a última faixa (tubo dobrado no cotovelo continua certo localmente na costura)
+    const cen = r => { let c = [0, 0, 0], n = 0; for (const f of r.faces) for (const p of F[f].v) { c[0] += P[p][0]; c[1] += P[p][1]; c[2] += P[p][2]; n++; } return c.map(x => x / n); };
+    const c0 = cen(live[order[0]]), c1 = cen(live[order[order.length - 1]]);
+    let axis = sub(c1, c0); const al = Math.hypot(...axis);
+    if (al < 1e-9) continue;
+    axis = axis.map(x => x / al);
+    // coluna de costura: no primeiro anel, a aresta-degrau mais escondida; depois sempre a que continua a anterior
+    const seam = new Set();
+    let prev = null;
+    for (const ri of order) {
+      const r = live[ri], cc = cen(r);
+      let pick = -1;
+      if (prev) { const ea = E[prev]; for (const ei of r.rungs) { const e = E[ei]; if (ei !== prev && (e.a === ea.a || e.a === ea.b || e.b === ea.a || e.b === ea.b)) { pick = ei; break; } } }
+      if (pick < 0) {
+        let bd = -Infinity;
+        for (const ei of r.rungs) { const e = E[ei], m = sub([(P[e.a][0] + P[e.b][0]) / 2, (P[e.a][1] + P[e.b][1]) / 2, (P[e.a][2] + P[e.b][2]) / 2], cc); const d = (m[0] * hideDir[0] + m[1] * hideDir[1] + m[2] * hideDir[2]) / (Math.hypot(...m) || 1); if (d > bd) { bd = d; pick = ei; } }
+      }
+      seam.add(pick); prev = pick;
+    }
+    const u0 = perp(axis), v0 = cross3(axis, u0);
+    out.push({ faces, axis, u0, v0, seam, bands: order.length, sides: live[order[0]].faces.length });
+  }
+  return out;
+}
+
 // 1) acha cilindros (canos, barris, cabos): regiões lisas cujas normais giram em volta de um eixo
 // 2) cada cilindro vira UMA ilha com UMA costura no lado escondido (oposto à câmera)
 // 3) o resto é dividido por ângulo; tudo é aberto (cilindro de quads = retificado) e organizado
@@ -423,6 +500,7 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   const cyl = [];
   const cylFace = new Int32Array(mesh.faces.length).fill(-1);
   if (cylinders) {
+    for (const t of quadTubes(mesh, { inSet, hideDir })) { const id = cyl.length; cyl.push(t); for (const f of t.faces) cylFace[f] = id; }
     // regiões lisas (até 35° entre faces vizinhas)
     const parent = mesh.faces.map((_, i) => i);
     const find = x => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
@@ -436,7 +514,7 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
     const regions = new Map();
     mesh.faces.forEach((_, i) => { if (inSet && !inSet.has(i)) return; const r = find(i); if (!regions.has(r)) regions.set(r, []); regions.get(r).push(i); });
     for (const faces of regions.values()) {
-      if (faces.length < 6) continue;
+      if (faces.length < 6 || faces.some(f => cylFace[f] >= 0)) continue;
       // eixo = direção com menor variância das normais
       const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
       for (const f of faces) { const n = normals[f], w = mesh.faceArea3D(f); for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) C[a][b] += n[a] * n[b] * w; }
@@ -464,11 +542,19 @@ export function smartUnwrap(mesh, { angle = 66, cylinders = true, hideDir = [0, 
   const seamCost = e => elen(e) * (edgeVis ? 0.15 + edgeVis(e) : 1);
   let relaxed = null;
   if (rest.length) relaxed = relaxSeamsToHidden(mesh, rest, seamCost, { angle: Math.min(85, angle + 10) });
-  if (merge && rest.length) merged = mergeCharts(mesh, rest, { edgeVis, maxStretch });
+  if (merge && rest.length) {
+    merged = mergeCharts(mesh, rest, { edgeVis, maxStretch });
+    // low poly (faces dobrando 45°: tampas, ombro, quadril de personagem) sobra em pedacinhos de 1-2 faces; uma segunda
+    // passada aceita um pouco mais de esticamento para juntar esses cacos
+    mesh.rebuildFromCuts();
+    const restSet = new Set(rest), tiny = mesh.computeIslands().filter(i => i.faces.length <= 2 && i.faces.every(f => restSet.has(f))).length;
+    if (tiny >= 4) { const m2 = mergeCharts(mesh, rest, { edgeVis, maxStretch: Math.max(maxStretch, 1.3) }); merged = { ...merged, second: m2 }; }
+  }
   if (rest.length) { const r2 = relaxSeamsToHidden(mesh, rest, seamCost, { angle: 89 }); relaxed.moves2 = r2.moves; }
   // cilindros: corta em volta deles (fronteira) e uma linha no lado escondido
   for (const c of cyl) {
     const set = new Set(c.faces);
+    if (c.seam) { for (const f of c.faces) for (const ei of mesh.faces[f].e) { const e = mesh.edges[ei]; const inside = e.faces.length === 2 && e.faces.every(([g]) => set.has(g)); e.cut = !inside || c.seam.has(ei); } continue; }
     // centro e ângulo escondido
     let cx = 0, cy = 0, cz = 0, cnt = 0;
     for (const f of c.faces) for (const p of mesh.faces[f].v) { cx += mesh.pos[p][0]; cy += mesh.pos[p][1]; cz += mesh.pos[p][2]; cnt++; }

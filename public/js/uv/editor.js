@@ -122,8 +122,12 @@ export class UVEditor {
       const faceSet = this.sel.faces.size ? [...this.selectedIslands().flatMap(i => i.faces)] : null;
       clearMirror(this.mesh);
       const r = smartUnwrap(this.mesh, { angle, hideDir, faceSet, packOpts: this.packOpts(), merge: this.maxStretch !== 0, maxStretch: this.maxStretch || 1.12 });
+      // ilha que saiu dobrada (junção de ombro/quadril em low poly): reabre na hora, sem esperar o "Corrigir"
+      let fixed = 0;
+      for (const p of this.checkProblems().filter(p => p.fix === 'unwrap')) { this.reopenIslands(p.islands); fixed += p.islands.length; }
+      if (fixed) pack(this.mesh, this.leaders(), this.packOpts());
       const sym = faceSet ? null : detectSymmetry(this.mesh);
-      this.toast(`Unwrap automático: ${r.islands} ilhas, ${r.cylinders} cilindro(s) detectado(s)${r.rectified ? `, ${r.rectified} retificado(s)` : ''}.${sym && sym.score >= 0.9 && !this.autoMirror ? ` Modelo ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a resolução efetiva.` : ''}`);
+      this.toast(`Unwrap automático: ${this.mesh.computeIslands().length} ilhas, ${r.cylinders} cilindro(s) detectado(s)${r.rectified ? `, ${r.rectified} retificado(s)` : ''}${fixed ? `, ${fixed} ilha(s) dobrada(s) reaberta(s)` : ''}.${sym && sym.score >= 0.9 && !this.autoMirror ? ` Modelo ${Math.round(sym.score * 100)}% simétrico: "Espelhar" dobra a resolução efetiva.` : ''}`);
       this._symAfter = sym;
     });
     this.autoMirrorAfter();
@@ -268,19 +272,20 @@ export class UVEditor {
   // espelha sozinho quando o modelo é quase todo simétrico (vira outro passo no desfazer)
   autoMirrorAfter() {
     const sym = this._symAfter; this._symAfter = null;
-    if (!this.autoMirror || !sym || sym.score < 0.95) return;
-    this.sym = sym; this.mirror(1);
+    if (!this.autoMirror || !sym || sym.score < 0.95 || (sym.rel ?? 0) > 1e-3) return; // só automático em simetria exata (modelado espelhado)
+    this.sym = sym; this.mirror(1, true);
   }
   // ---------- espelhar para economizar ----------
   detectMirror() {
     this.sym = detectSymmetry(this.mesh);
     return this.sym;
   }
-  mirror(side = 1) {
+  mirror(side = 1, auto = false) {
     const sym = this.sym || this.detectMirror();
     if (!sym || sym.score < 0.6) return this.toast(`Simetria insuficiente (melhor eixo: ${sym ? Math.round(sym.score * 100) : 0}% dos vértices).`);
     this.op('Espelhar UV', () => {
       const r = applyMirror(this.mesh, sym, side);
+      if (r.aborted) return auto ? null : this.toast(`Os dois lados não têm a mesma topologia: só ${r.matched} de ${r.total} faces têm par espelhado. Nada foi alterado. Para espelhar a UV, faça a retopologia com Simetria ligada (o outro lado sai idêntico).`);
       const isl = this.mesh.computeIslands();
       // a metade que manda é reaberta só se a UV estiver ruim (sobreposta); senão só reorganiza
       pack(this.mesh, this.leaders(isl), this.packOpts());

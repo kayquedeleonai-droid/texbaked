@@ -50,7 +50,7 @@ export function surfaceArea(bvh) {
 
 // Remesh com fluxo melhor: alinha a grade aos eixos principais do modelo, gera mais grosso e
 // subdivide (Catmull-Clark) — os polos ficam os mesmos, mas a malha em volta vira grade regular.
-export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align = true, sharp = true, sharpAngle = 40, onProgress } = {}) {
+export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align = true, sharp = true, sharpAngle = 40, outerOnly = true, onProgress } = {}) {
   const t0 = performance.now();
   // eixos principais pelas normais (caixa → eixos da caixa)
   let Rm = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], work = bvh;
@@ -60,7 +60,7 @@ export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align =
     for (let q = 0; q < T.length; q += 3) { const p = [T[q], T[q + 1], T[q + 2]]; U[q] = dot(Rm[0], p); U[q + 1] = dot(Rm[1], p); U[q + 2] = dot(Rm[2], p); }
     work = new bvh.constructor(U);
   }
-  const base = surfaceNets(work, { faces: faces / Math.pow(4, levels), relax: Math.max(4, relax >> 1) });
+  const base = surfaceNets(work, { faces: faces / Math.pow(4, levels), relax: Math.max(4, relax >> 1), outerOnly });
   let R = base.mesh, snapped = 0;
   let crease = new Set(), creaseV = new Set(), corner = new Set(), feat = null;
   const ek = (a, b) => a < b ? a + ',' + b : b + ',' + a;
@@ -78,13 +78,14 @@ export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align =
   const fixed = () => new Set([...creaseV, ...corner]);
   for (let l = 0; l < levels; l++) {
     const r = catmullClark(R, { crease, corner }); R = r.mesh; crease = r.crease; creaseV = r.creaseV; corner = r.corner;
-    const fx = fixed();
+    const fx = fixed(), free = [];
     R.v.forEach((p, i) => {
       if (!p) return;
       if (corner.has(i)) return;
       if (creaseV.has(i) && feat) { const q = nearestOnFeature(feat, p, base.h); if (q) { R.v[i] = q; const c = work.closest(q); if (c) R.n[i] = c.normal; return; } }
-      const c = work.closest(p, base.h * 4); if (c) { R.v[i] = c.point; R.n[i] = c.normal; }
+      R.v[i] = p; free.push(i);
     });
+    snapOuter(R, work, base.h / 2, free);
     relaxVerts(R, work, R.v.map((_, i) => i).filter(i => !fx.has(i)), { strength: 0.5, iters: 3, keepBorder: false });
     onProgress?.((l + 1) / levels);
   }
@@ -93,11 +94,39 @@ export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align =
     const back = p => [Rm[0][0] * p[0] + Rm[1][0] * p[1] + Rm[2][0] * p[2], Rm[0][1] * p[0] + Rm[1][1] * p[1] + Rm[2][1] * p[2], Rm[0][2] * p[0] + Rm[1][2] * p[1] + Rm[2][2] * p[2]];
     R.v = R.v.map(p => p && back(p)); R.n = R.n.map(n => n && back(n));
   }
-  R.f = R.f.map(f => { const fn = R.faceNormal(f), rn = f.reduce((s, i) => add(s, R.n[i]), [0, 0, 0]); return dot(fn, rn) < 0 ? f.slice().reverse() : f; });
-  R._edges = null;
-  return { mesh: R, ms: Math.round(performance.now() - t0), h: base.h, grid: base.grid, axes: Rm, snapped };
+  orientByTopology(R);
+  return { inner: base.inner, mesh: R, ms: Math.round(performance.now() - t0), h: base.h, grid: base.grid, axes: Rm, snapped };
 }
 
+// Orientação: a malha gerada já é coerente (a grade sabe o que é dentro/fora), então decide só o sentido global pela
+// maioria e depois acerta a normal de cada vértice pela topologia. Scans com triângulos virados (normal da referência
+// apontando pra dentro em parte do modelo) não viram mais faces nem empurram o desenho pra dentro da pele.
+export function orientByTopology(R) {
+  let vote = 0;
+  R.f.forEach(f => { if (!f) return; const fn = R.faceNormal(f); for (const i of f) vote += Math.sign(dot(fn, R.n[i] || [0, 0, 0])); });
+  if (vote < 0) R.f = R.f.map(f => f && f.slice().reverse());
+  const acc = R.v.map(p => p && [0, 0, 0]);
+  R.f.forEach(f => { if (!f) return; const fn = R.faceNormal(f); for (const i of f) acc[i] = add(acc[i], fn); });
+  R.n = R.n.map((n, i) => { if (!n || !acc[i]) return n; const t = norm(acc[i]); return dot(n, t) < 0 ? mul(n, -1) : n; });
+  R._edges = null;
+}
+// Gruda na pele de fora. "O mais perto" pula para a parede de dentro quando o modelo tem casca dupla (scan com a
+// máscara do rosto por cima da cabeça): aí a low fica dentro do high e o bake sai escuro. Aqui o raio vem de fora,
+// pela normal da própria malha nova, e pega a primeira superfície; sem acerto, cai no mais perto
+export function snapOuter(R, bvh, h, ids = null) {
+  // sentido de fora pelo volume com sinal (a grade já deu faces coerentes)
+  let vol = 0; R.f.forEach(f => { if (!f) return; const a = R.v[f[0]]; for (let k = 1; k + 1 < f.length; k++) { const b = R.v[f[k]], c = R.v[f[k + 1]]; vol += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]); } });
+  const sg = vol < 0 ? -1 : 1, acc = R.v.map(p => p && [0, 0, 0]);
+  R.f.forEach(f => { if (!f) return; const fn = R.faceNormal(f); for (const i of f) acc[i] = add(acc[i], fn); });
+  const list = ids || R.v.map((_, i) => i);
+  for (const i of list) {
+    const p = R.v[i]; if (!p || !acc[i]) continue;
+    const tn = mul(norm(acc[i]), sg);
+    const hit = bvh.raycast(add(p, mul(tn, h * 1.5)), mul(tn, -1), h * 3);
+    const c = hit || bvh.closest(p, h * 4);
+    if (c) { R.v[i] = c.point; R.n[i] = dot(c.normal, tn) < 0 ? mul(c.normal, -1) : c.normal; }
+  }
+}
 function snapAll(R, bvh, h) { R.v.forEach((p, i) => { if (!p) return; const c = bvh.closest(p, h * 4); if (c) { R.v[i] = c.point; R.n[i] = c.normal; } }); }
 
 // eixos principais: autovetores da matriz de covariância das normais (ponderadas pela área), Jacobi 3×3
@@ -174,7 +203,7 @@ export function catmullClark(R, opt = null) {
   return { mesh: out, crease: nCrease, creaseV: nCreaseV, corner: nCorner };
 }
 
-function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
+function surfaceNets(bvh, { faces = 2000, relax = 10, outerOnly = true, onProgress } = {}) {
   const t0 = performance.now();
   const A = surfaceArea(bvh);
   const B = bvh.nodes[0].box;
@@ -187,6 +216,8 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
   const [nx, ny, nz] = N, id3 = (i, j, k) => (k * ny + j) * nx + i;
   // dentro/fora por paridade nos 3 eixos e voto (aguenta buraco pequeno na malha)
   const votes = new Uint8Array(nx * ny * nz);
+  // arestas da grade atravessadas pela superfície (bit por eixo): barreira para o preenchimento a partir de fora
+  const wall = new Uint8Array(nx * ny * nz);
   const P = (i, j, k) => [org[0] + i * h, org[1] + j * h, org[2] + k * h];
   for (const ax of [0, 1, 2]) {
     const [a1, a2] = [[1, 2], [0, 2], [0, 1]][ax];
@@ -196,6 +227,7 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
       // número de voltas: entrou (+1) / saiu (−1). Peças que se atravessam somam (união), sem confundir a paridade
       const ts = rayAll(bvh, o, d, true);
       if (!ts.length) continue;
+      for (const [t] of ts) { const s = Math.floor((t - h) / h); if (s >= 0 && s < N[ax] - 1) { const ijk = [0, 0, 0]; ijk[ax] = s; ijk[a1] = p; ijk[a2] = q; wall[id3(...ijk)] |= 1 << ax; } }
       let c = 0, w = 0;
       for (let s = 0; s < N[ax]; s++) {
         const t = h + s * h;
@@ -207,7 +239,29 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
       }
     }
   }
-  const inside = (i, j, k) => votes[id3(i, j, k)] >= 2;
+  // Preenche a partir da borda da grade sem atravessar a superfície. O que não for alcançado é sólido, inclusive
+  // vazio fechado dentro do modelo (scan com casca dupla, máscara do rosto colada por fora da cabeça): sem isso a
+  // malha nova ia parar na parede de dentro. Se a malha tiver furo, o preenchimento vaza e vale só o voto.
+  let solid = null;
+  if (outerOnly) {
+    const seen = new Uint8Array(nx * ny * nz), st = [];
+    const push = (i, j, k) => { const q = id3(i, j, k); if (!seen[q]) { seen[q] = 1; st.push(q); } };
+    for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (!i || !j || !k || i === nx - 1 || j === ny - 1 || k === nz - 1) push(i, j, k);
+    while (st.length) {
+      const q = st.pop(), i = q % nx, j = ((q / nx) | 0) % ny, k = (q / (nx * ny)) | 0;
+      if (i + 1 < nx && !(wall[q] & 1)) push(i + 1, j, k);
+      if (i > 0 && !(wall[id3(i - 1, j, k)] & 1)) push(i - 1, j, k);
+      if (j + 1 < ny && !(wall[q] & 2)) push(i, j + 1, k);
+      if (j > 0 && !(wall[id3(i, j - 1, k)] & 2)) push(i, j - 1, k);
+      if (k + 1 < nz && !(wall[q] & 4)) push(i, j, k + 1);
+      if (k > 0 && !(wall[id3(i, j, k - 1)] & 4)) push(i, j, k - 1);
+    }
+    // vazou (malha aberta: pescoço sem tampa, furo de scan): o preenchimento entra e quase nada fica sólido -> só o voto
+    let nIn = 0, nVote = 0, nBoth = 0;
+    for (let q = 0; q < seen.length; q++) { const v = votes[q] >= 2; if (!seen[q]) nIn++; if (v) nVote++; if (v && !seen[q]) nBoth++; }
+    if (nIn > 0 && nBoth >= nVote * 0.9) { for (let q = 0; q < seen.length; q++) if (votes[q] >= 2) seen[q] = 0; solid = seen; }
+  }
+  const inside = solid ? (i, j, k) => !solid[id3(i, j, k)] : (i, j, k) => votes[id3(i, j, k)] >= 2;
   // um vértice por célula que a superfície atravessa (média dos pontos de cruzamento nas arestas da célula)
   const cellV = new Int32Array((nx - 1) * (ny - 1) * (nz - 1)).fill(-1);
   const cid = (i, j, k) => (k * (ny - 1) + j) * (nx - 1) + i;
@@ -233,7 +287,7 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
     if (k + 1 < nz && a !== inside(i, j, k + 1)) quad([cellV[cid(i - 1, j - 1, k)], cellV[cid(i, j - 1, k)], cellV[cid(i, j, k)], cellV[cid(i - 1, j, k)]], !a);
   }
   // gruda na superfície e relaxa (move só no plano tangente e gruda de novo)
-  const snap = () => R.v.forEach((p, i) => { if (!p) return; const c = bvh.closest(p, h * 4); if (c) { R.v[i] = c.point; R.n[i] = c.normal; } });
+  const snap = () => snapOuter(R, bvh, h);
   snap();
   const nb = R.neighbors();
   for (let it = 0; it < relax; it++) {
@@ -247,9 +301,8 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
     onProgress?.((it + 1) / relax);
   }
   // corrige a orientação pela normal da referência
-  R.f = R.f.map(f => { const fn = R.faceNormal(f), rn = f.reduce((s, i) => add(s, R.n[i]), [0, 0, 0]); return dot(fn, rn) < 0 ? f.slice().reverse() : f; });
-  R._edges = null;
-  return { mesh: R, ms: Math.round(performance.now() - t0), h, grid: N };
+  orientByTopology(R);
+  return { inner: solid ? 1 : 0, mesh: R, ms: Math.round(performance.now() - t0), h, grid: N };
 }
 
 // relaxa vértices (pincel ou tudo), mantendo na superfície; borda aberta fica parada
@@ -263,9 +316,14 @@ export function relaxVerts(R, bvh, ids, { strength = 0.5, iters = 2, keepBorder 
       const p = R.v[i]; if (!p || border.has(i) || nb[i].size < 2) continue;
       let s = [0, 0, 0]; for (const j of nb[i]) s = add(s, R.v[j]);
       const d = sub(mul(s, 1 / nb[i].size), p), n = R.n[i];
-      upd.push([i, add(p, mul(sub(d, mul(n, dot(d, n))), strength))]);
+      let L = 0; for (const j of nb[i]) L += dist(R.v[j], p); L /= nb[i].size;
+      upd.push([i, add(p, mul(sub(d, mul(n, dot(d, n))), strength)), L]);
     }
-    for (const [i, q] of upd) { const c = bvh.closest(q); if (c) { R.v[i] = c.point; R.n[i] = c.normal; } }
+    // volta para a superfície pela própria normal (de fora para dentro), não pelo mais perto: não pula de casca
+    for (const [i, q, L] of upd) {
+      const n = R.n[i], c = (n && bvh.raycast(add(q, mul(n, L)), mul(n, -1), L * 2)) || bvh.closest(q);
+      if (c) { R.v[i] = c.point; R.n[i] = n && dot(c.normal, n) < 0 ? mul(c.normal, -1) : c.normal; }
+    }
   }
 }
 

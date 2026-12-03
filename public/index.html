@@ -52,7 +52,7 @@
       <div class="sub">
         <div class="subh"><label class="sw"><input type="checkbox" data-path="high.enabled"><i></i></label><b>High poly</b><small>malha de alta resolução para o bake</small></div>
         <label class="drop small" id="dropHigh">
-          <input type="file" id="fileHigh" accept=".obj,.fbx,.glb,.gltf" hidden>
+          <input type="file" id="fileHigh" accept=".obj,.fbx,.glb,.gltf" hidden><input type="file" id="fileHiCol" accept="image/*,.tga" hidden>
           <span class="drop-icon" aria-hidden="true">◈</span>
           <span class="drop-txt"><b>Arraste o high poly</b><br><small>alinhado ao low poly</small></span>
         </label>
@@ -236,7 +236,7 @@
       <div class="seg full" id="rtMode"><button data-v="draw" class="on" title="Tecla Q">✎ Quad Draw</button><button data-v="ring" title="Tecla E">◯ Loop</button><button data-v="stroke" title="Tecla D">〰 Traços</button><button data-v="move" title="Tecla W">✥ Mover</button><button data-v="relax" title="Tecla R">≈ Relax</button></div>
       <p class="tip" id="rtTip"></p>
       <div id="rtRingCtl"></div>
-      <div class="btns" id="rtRingBtns"><button data-rt="cap" title="Fecha a extremidade do último loop (número par de segmentos gera apenas quads)">◉ Cap</button></div>
+      <div class="btns" id="rtRingBtns"><button data-rt="chain" title="N: o próximo loop começa solto, sem bridge com o anterior">Loop solto</button><button data-rt="cap" title="Fecha a extremidade do último loop (número par de segmentos gera apenas quads)">◉ Cap</button></div>
       <div class="btns" id="rtStrokeBtns" hidden><button class="red" data-rt="strokes" title="Enter: converte os traços em grade de quads">Gerar quads</button><button data-rt="clearStrokes">Limpar traços</button></div>
       <div id="rtBrushCtl"></div>
     </section>

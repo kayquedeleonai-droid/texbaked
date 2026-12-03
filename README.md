@@ -12,6 +12,17 @@ Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estát
 - **Pincel de luz** (clarear/escurecer pintando no 3D), **Comparar** (cortina PBR × resultado), **cenas de luz** salvas.
 - **Projetos .texbaked** (zip com modelo, texturas, luz, pintura, histórico de versões e desfazer), **salvamento automático** no navegador e "Continuar de onde parou"; Ctrl+S, Ctrl+O, Ctrl+Z/Ctrl+Y.
 
+## Novidades (03/12/2026): teste com personagens
+Retopologia de personagem para animação (corpo do Xbot e cabeça escaneada do Lee Perry-Smith), UV e bake de ponta a ponta. O que quebrou no teste e foi corrigido:
+- **Auto Remesh em scan com casca dupla:** o rosto do scan tem uma "máscara" fechada por cima da cabeça; o remesh ia parar na parede de dentro. Agora o sólido é preenchido a partir de fora (vazio fechado vira sólido; malha aberta cai no voto antigo) e os vértices grudam na pele de fora (raio pela normal da malha nova, não "o mais perto").
+- **Retopo escondida pela referência:** quad plano sobre superfície curva fica abaixo da pele; o desenho agora sobe proporcional à aresta (como o "surface offset" do Quad Draw).
+- **Manter loops desenhados + remesh:** olhos e boca perto um do outro viravam um buraco só. A folga diminui até separar, buraco em "gravata-borboleta" e ilhas soltas são limpos, cada peça costura na sua borda externa (pareamento global) e furos que sobram fecham com Grid Fill. Aberturas (olho, boca) ficam abertas.
+- **Bridge entre laços de tamanhos diferentes:** sentido decidido pelo giro em volta da normal, não pelo vizinho.
+- **Low sem normais:** OBJ da retopologia agora sai com normais suaves (antes o bake ficava facetado, cada quad de um tom); OBJ sem `vn` em geral é suavizado com quina viva acima de 60°.
+- **UV de personagem:** braços, pernas, tronco e pescoço de quads viram tubos pela topologia (anéis de quads), com costura em coluna contínua no lado escondido e retângulo reto. Ilha dobrada no ombro/quadril é reaberta na hora.
+- **Simetria:** detecção com folga crescente (retopo à mão não é exata), espelhamento só de ilhas inteiras e só automático em simetria exata; se os lados não têm a mesma topologia, avisa e não mexe.
+- **Bake high → low:** alcance da gaiola automático (meia aresta da low), cor do high transferida (com botão "⇅ Inverter V" para GLB que traz UV no padrão do OBJ, como o Lee).
+
 ## Novidades (02/12/2026)
 - **Editor de UV** (botão UV): cortar/tirar costura, costurar (weld), aresta gêmea destacada, ilhas coloridas, abertura inteligente com detecção de cilindros (costura escondida do lado oposto à câmera), retificar (cilindro → retângulo na proporção real), densidade de texel igual, importância por ilha na organização (MaxRects), laço de arestas, esticamento, triângulos → quads, exportar OBJ.
   - **Costuras escondidas:** calcula de onde o jogador vê o modelo (no chão, na altura do olho, no alto, encostado na parede) com oclusão por raio e põe as costuras onde ninguém olha. Vista "Visível" mostra o mapa de calor.

@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { TriBVH, resample, sub, add, mul, dot, cross, norm, dist, len } from './geo.js';
 import { RMesh, alignRing } from './mesh.js';
-import { remeshQuads, relaxVerts, catmullClark } from './remesh.js';
+import { remeshQuads, relaxVerts, catmullClark, surfaceArea } from './remesh.js';
 import { edgeRing, loopPreview, insertLoop, edgeLoop, deleteLoop, slideTargets, borderLoop, bridgeLoops, gridFill, strokesToGrid, bestQuad, edgeOf } from './ops.js';
 
 export class RetopoTool {
@@ -16,7 +16,7 @@ export class RetopoTool {
     this.view = view; this.toast = toast; this.onChange = onChange;
     this.active = false;
     this.mode = 'draw';
-    this.opt = { ringCount: 12, bridgeSegs: 2, autoBridge: true, symmetry: false, symAxis: 0, brushPx: 60, remeshFaces: 1500, levels: 1, xray: false };
+    this.opt = { ringKind: 'slice', ellipseRatio: 0.6, showPoles: true, ringCount: 12, bridgeSegs: 2, autoBridge: true, symmetry: false, symAxis: 0, brushPx: 60, remeshFaces: 1500, levels: 1, xray: false };
     this.R = new RMesh();
     this.undo = []; this.redo = [];
     this.pending = [];
@@ -89,7 +89,11 @@ export class RetopoTool {
 
   // ---------- desenho ----------
   refresh() {
-    const R = this.R, eps = this.eps || 0;
+    const R = this.R;
+    // deslocamento de exibição (como o "surface offset" do Quad Draw): uma face plana entre vértices na pele fica abaixo
+    // de uma superfície convexa (flecha da corda), e a referência a esconderia; o deslocamento cresce com o tamanho da aresta
+    let el = 0, en = 0; for (const e of R.edges().values()) { if (en > 4000) break; el += dist(R.v[e.a], R.v[e.b]); en++; }
+    const eps = Math.max(this.eps || 0, en ? (el / en) * 0.12 * (this.opt.surfOffset ?? 1) : 0);
     const off = i => add(R.v[i], mul(R.n[i], eps));
     // faces
     const tp = [];
@@ -105,9 +109,17 @@ export class RetopoTool {
     setPos(this.ghost3d.geometry, gp);
     // pontos
     const pp = [], pc = [], pend = new Set(this.pending);
+    // polos (vértice interno com valência diferente de 4): azul = 3, laranja = 5 ou mais
+    const poles = new Map();
+    if (this.opt.showPoles) {
+      const val = new Map(), border = new Set();
+      for (const e of R.edges().values()) { val.set(e.a, (val.get(e.a) || 0) + 1); val.set(e.b, (val.get(e.b) || 0) + 1); if (e.faces.length === 1) { border.add(e.a); border.add(e.b); } }
+      for (const [i, c] of val) if (!border.has(i) && c !== 4) poles.set(i, c);
+    }
     R.v.forEach((p, i) => {
       if (!p) return; pp.push(...off(i));
-      const col = i === this.hoverV ? [1, 0.25, 0.2] : pend.has(i) ? [1, 0.88, 0.3] : [1, 1, 1];
+      const pv = poles.get(i);
+      const col = i === this.hoverV ? [1, 0.25, 0.2] : pend.has(i) ? [1, 0.88, 0.3] : pv === 3 ? [0.25, 0.65, 1] : pv >= 5 ? [1, 0.55, 0.1] : [1, 1, 1];
       pc.push(...col);
     });
     setPos(this.pts3d.geometry, pp); this.pts3d.geometry.setAttribute('color', new THREE.Float32BufferAttribute(pc, 3));
@@ -225,7 +237,8 @@ export class RetopoTool {
   _wheel(e) {
     if (!this.active || !this._ringDrag) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    this.opt.ringCount = Math.max(3, Math.min(64, this.opt.ringCount + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 4 : 1)));
+    if (e.shiftKey) this.opt.ellipseRatio = Math.max(0.15, Math.min(1, this.opt.ellipseRatio + (e.deltaY < 0 ? 0.05 : -0.05)));
+    else this.opt.ringCount = Math.max(3, Math.min(64, this.opt.ringCount + (e.deltaY < 0 ? 1 : -1)));
     this._drawEllipse(); this.onChange?.(this.stats());
   }
   _down(e) {
@@ -430,6 +443,7 @@ export class RetopoTool {
       if (!d.rb || Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]) < 10) return this.toast('Arraste uma linha atravessando a seção (braço, cano, perna).');
       // raio do meio: escolhe qual pedaço do corte é o certo
       const r = this.view.canvas.getBoundingClientRect();
+      if (this.opt.ringKind === 'project') return this.makeRing({ kind: 'project', a: d.a, b: d.b, ratio: this.opt.ellipseRatio, cam: this.view.camera.clone(), w: r.width, h: r.height });
       const mid = { clientX: r.left + (d.a[0] + d.b[0]) / 2, clientY: r.top + (d.a[1] + d.b[1]) / 2 };
       this.makeRing({ ra: d.ra, rb: d.rb, rm: this._ray(mid) });
     });
@@ -439,14 +453,43 @@ export class RetopoTool {
     if (!d) { this.svg.innerHTML = ''; return; }
     const [x1, y1] = d.a, [x2, y2] = d.b, cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, L = Math.hypot(x2 - x1, y2 - y1) / 2, ang = Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI;
     let dots = '';
-    const n = this.opt.ringCount;
-    for (let k = 0; k < n; k++) { const t = k / n * Math.PI * 2, px = Math.cos(t) * L, py = Math.sin(t) * L * 0.32; const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180); dots += `<circle cx="${cx + px * ca - py * sa}" cy="${cy + px * sa + py * ca}" r="3.2" fill="#ffe14d"/>`; }
+    const n = this.opt.ringCount, rr = this.opt.ringKind === 'project' ? this.opt.ellipseRatio : 0.32;
+    for (let k = 0; k < n; k++) { const t = k / n * Math.PI * 2, px = Math.cos(t) * L, py = Math.sin(t) * L * rr; const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180); dots += `<circle cx="${cx + px * ca - py * sa}" cy="${cy + px * sa + py * ca}" r="3.2" fill="#ffe14d"/>`; }
     this.svg.innerHTML = `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#ffe14d" stroke-dasharray="5 4" stroke-width="1.5"/>
-      <ellipse cx="${cx}" cy="${cy}" rx="${L}" ry="${L * 0.32}" transform="rotate(${ang} ${cx} ${cy})" fill="none" stroke="#ffe14d" stroke-width="2"/>${dots}
-      <text x="${cx}" y="${cy - L * 0.32 - 10}" fill="#ffe14d" font-size="15" font-weight="700" text-anchor="middle" font-family="Barlow Semi Condensed, sans-serif">${n} pontos · roda do mouse muda</text>`;
+      <ellipse cx="${cx}" cy="${cy}" rx="${L}" ry="${L * rr}" transform="rotate(${ang} ${cx} ${cy})" fill="none" stroke="#ffe14d" stroke-width="2"/>${dots}
+      <text x="${cx}" y="${cy - L * rr - 10}" fill="#ffe14d" font-size="15" font-weight="700" text-anchor="middle" font-family="Barlow Semi Condensed, sans-serif">${n} pontos · roda do mouse muda</text>`;
   }
   // corta a referência pelo plano que contém os dois raios e faz o anel
+  // elipse desenhada na tela e projetada na superfície (olho, boca, narina, orelha)
+  _ellipsePoints(params, N) {
+    const { a, b, ratio, cam, w, h } = params;
+    const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2, L = Math.hypot(b[0] - a[0], b[1] - a[1]) / 2, an = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const rc = new THREE.Raycaster(), pts = []; let miss = 0;
+    for (let k = 0; k < N; k++) {
+      const t = k / N * Math.PI * 2, px = Math.cos(t) * L, py = Math.sin(t) * L * ratio;
+      const sx = cx + px * Math.cos(an) - py * Math.sin(an), sy = cy + px * Math.sin(an) + py * Math.cos(an);
+      rc.setFromCamera(new THREE.Vector2(sx / w * 2 - 1, -(sy / h) * 2 + 1), cam);
+      const hit = this.bvh.raycast(rc.ray.origin.toArray(), rc.ray.direction.toArray());
+      if (!hit) { miss++; continue; }
+      pts.push(hit);
+    }
+    return { pts, miss };
+  }
   makeRing(params, { redo = false } = {}) {
+    if (params.kind === 'project') {
+      const N = this.opt.ringCount, { pts, miss } = this._ellipsePoints(params, N);
+      if (miss) return this.toast(`${miss} ponto(s) da elipse caíram fora da referência. Desenhe a elipse toda sobre a superfície.`);
+      if (!redo) { this.push(); this.lastRing = { params, before: this.R.snapshot(), ringsBefore: this.rings.length }; }
+      const ids = pts.map(h => this._newVert(h.point, h.normal)), ring = { ids, closed: true };
+      const prev = this.rings[this.rings.length - 1]; let bridged = false;
+      if (this.opt.autoBridge && !this._newChain && prev && prev.closed && prev.ids.every(i => this.R.alive(i)) && this._ringsNear(prev, ring, true)) {
+        if (prev.ids.length === ids.length) this.bridge(prev, ring); else bridgeLoops(this.R, prev, ring, 0, this.bvh, (p, n) => this._newVert(p, n));
+        bridged = true;
+      }
+      this.rings.push(ring); this._newChain = false; this.refresh();
+      if (!redo) this.toast(`Loop projetado de ${N} segmentos${bridged ? ', ligado ao anterior' : ''}. Shift+roda durante o arraste muda o achatamento.`);
+      return;
+    }
     const { ra, rb, rm } = params;
     const n = norm(cross(ra.d, sub(add(rb.o, rb.d), ra.o)));
     const loops = this.bvh.slice(n, dot(n, ra.o));
@@ -469,14 +512,24 @@ export class RetopoTool {
     const ring = { ids, closed: loop.closed };
     let bridged = false;
     const prev = this.rings[this.rings.length - 1];
-    if (this.opt.autoBridge && prev && prev.closed === ring.closed && prev.ids.every(i => this.R.alive(i))) {
+    if (this.opt.autoBridge && !this._newChain && prev && prev.closed === ring.closed && prev.ids.every(i => this.R.alive(i)) && this._ringsNear(prev, ring)) {
       if (prev.ids.length === ids.length) this.bridge(prev, ring);
       else bridgeLoops(this.R, prev, ring, 0, this.bvh, (p, n) => this._newVert(p, n));
       bridged = true;
     }
-    this.rings.push(ring);
+    this.rings.push(ring); this._newChain = false;
     this.refresh();
     if (!redo) this.toast(`Loop de ${N} segmentos${loop.closed ? '' : ' (aberto: a referência tem borda nesta seção)'}${bridged ? `, bridge com ${this.opt.bridgeSegs} loop(s) intermediário(s)` : ''}.`);
+  }
+  // só liga no loop anterior se ele estiver perto (senão começa uma cadeia nova: outro braço, outra perna)
+  // N: o próximo loop começa uma cadeia nova (não liga no anterior)
+  newChain() { this._newChain = true; this.toast('O próximo loop começa solto (sem bridge com o anterior).'); }
+  _ringsNear(A, B, concentric = false) {
+    const c = r => mul(r.ids.reduce((s, i) => add(s, this.R.v[i]), [0, 0, 0]), 1 / r.ids.length);
+    const rad = (r, cc) => Math.max(...r.ids.map(i => dist(this.R.v[i], cc)));
+    const ca = c(A), cb = c(B);
+    if (concentric) return dist(ca, cb) < 0.5 * Math.max(rad(A, ca), rad(B, cb));
+    return dist(ca, cb) < 4.5 * Math.max(rad(A, ca), rad(B, cb));
   }
   // refaz o último anel com a contagem/pontes novas
   redoLastRing() {
@@ -614,12 +667,99 @@ export class RetopoTool {
   remesh() {
     if (!this.bvh) return;
     this.push();
-    const r = remeshQuads(this.bvh, { faces: this.opt.remeshFaces, levels: this.opt.levels, sharp: this.opt.sharp !== false });
+    let target = this.opt.remeshFaces, keep = this.opt.keepDrawn !== false && this.R.stats().faces > 0;
+    if (keep) {
+      // densidade casada com a topologia desenhada (menos triângulos na costura)
+      let L = 0, n = 0; for (const e of this.R.edges().values()) { L += dist(this.R.v[e.a], this.R.v[e.b]); n++; }
+      const hd = L / (n || 1); target = Math.max(200, Math.min(20000, Math.round(surfaceArea(this.bvh) / (hd * hd))));
+    }
+    const r = remeshQuads(this.bvh, { faces: target, levels: this.opt.levels, sharp: this.opt.sharp !== false, outerOnly: this.opt.outerOnly !== false });
+    // mantém a topologia desenhada (olhos, boca, articulações) e costura o remesh em volta
+    if (keep) { const k = this._mergeKeep(r.mesh); this.rings = []; this.pending = []; this.lastRing = null; this.refresh(); this.toast(`Remesh em volta da topologia desenhada: ${k.added} quads novos, ${k.stitched} borda(s) costurada(s)${k.tris ? `, ${k.tris} triângulos de transição` : ''}${k.filled ? `, ${k.filled} furo(s) fechado(s)` : ''}${k.openings ? `; ${k.openings} abertura(s) interna(s) mantida(s) (olho/boca)` : ''}${k.unmatched ? `; ${k.unmatched} peça(s) sem buraco para costurar` : ''}.`); return; }
     this.R = r.mesh; this.rings = []; this.pending = []; this.lastRing = null;
     if (this.opt.symmetry) this.keepHalf();
     this.refresh();
     const s = this.R.stats();
     this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'}${r.snapped ? `, ${r.snapped} vértices nas quinas` : ''} (${r.ms} ms).`);
+  }
+  _mergeKeep(M) {
+    const D = this.R;
+    // tamanho médio da aresta do remesh
+    let L = 0, n = 0; for (const e of M.edges().values()) { L += dist(M.v[e.a], M.v[e.b]); n++; } const h = L / (n || 1);
+    // triângulos da topologia desenhada para medir distância
+    const tri = []; for (const f of D.f) if (f) for (let k = 1; k + 1 < f.length; k++) tri.push(...D.v[f[0]], ...D.v[f[k]], ...D.v[f[k + 1]]);
+    const B = new TriBVH(new Float32Array(tri));
+    // tira do remesh o que encosta no desenhado (com uma folga de ~1 aresta para a costura)
+    // peças desenhadas (componentes conexos): cada uma precisa de um buraco próprio no remesh para costurar.
+    // Se as peças estão perto uma da outra (olhos e boca), a folga padrão junta tudo num buraco só; então a folga
+    // diminui até separar
+    const nPatch = (() => { const par = new Map(), fd = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+      for (const f of D.f) if (f) { for (const i of f) if (!par.has(i)) par.set(i, i); for (let k = 1; k < f.length; k++) par.set(fd(f[k]), fd(f[0])); }
+      return new Set([...par.keys()].map(fd)).size; })();
+    const M0 = M.snapshot();
+    const holesOf = () => { M._edges = null; const out = [], sn = new Set(); for (const e of M.boundaryEdges()) { const k = e.a + ',' + e.b; if (sn.has(k)) continue; const Lp = borderLoop(M, e.a, e.b); if (!Lp) continue; for (let i = 0; i < Lp.ids.length; i++) { const a = Lp.ids[i], b = Lp.ids[(i + 1) % Lp.ids.length]; sn.add(a + ',' + b); sn.add(b + ',' + a); } if (Lp.closed && Lp.ids.length >= 6) out.push(Lp); } return out.length; };
+    for (const [mc, mv] of [[0.55, 0.3], [0.4, 0.15], [0.3, 0.05], [0.2, 0]]) {
+      M.restore(M0);
+      M.f.forEach((f, fi) => { if (!f) return; const c = M.faceCenter(f); if (B.closest(c, h * mc) || (mv && f.some(i => B.closest(M.v[i], h * mv)))) M.f[fi] = null; });
+      // vértice "gravata-borboleta" (dois buracos encostando num vértice só): a borda não fecha um contorno simples
+      for (let it = 0; it < 6; it++) {
+        M._edges = null; const deg = new Map(); for (const e of M.boundaryEdges()) { deg.set(e.a, (deg.get(e.a) || 0) + 1); deg.set(e.b, (deg.get(e.b) || 0) + 1); }
+        const bad = new Set([...deg].filter(([, d]) => d > 2).map(([i]) => i)); if (!bad.size) break;
+        M.f.forEach((f, fi) => { if (f && f.some(i => bad.has(i))) M.f[fi] = null; });
+      }
+      // ilhas que sobraram entre as peças desenhadas (meia dúzia de quads soltos): fora
+      { const par = new Map(), fd = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+        M.f.forEach(f => { if (!f) return; for (const i of f) if (!par.has(i)) par.set(i, i); for (let k = 1; k < f.length; k++) par.set(fd(f[k]), fd(f[0])); });
+        const cnt = new Map(); M.f.forEach(f => { if (f) { const r = fd(f[0]); cnt.set(r, (cnt.get(r) || 0) + 1); } });
+        M.f.forEach((f, fi) => { if (f && cnt.get(fd(f[0])) < 12) M.f[fi] = null; }); }
+      if (holesOf() >= nPatch) break;
+    }
+    M._edges = null;
+    const used = new Set(); M.f.forEach(f => f && f.forEach(i => used.add(i)));
+    // junta na malha desenhada
+    const map = new Map(); M.v.forEach((p, i) => { if (p && used.has(i)) map.set(i, D.addVert(p, M.n[i])); });
+    let added = 0; for (const f of M.f) if (f) { D.f.push(f.map(i => map.get(i))); added++; }
+    D._edges = null;
+    // bordas: cada borda do desenhado (externa) costura na borda do remesh mais perto
+    const loops = [], seen = new Set();
+    for (const e of D.boundaryEdges()) { const k = e.a + ',' + e.b; if (seen.has(k)) continue; const Lp = borderLoop(D, e.a, e.b); if (!Lp) continue; for (let i = 0; i < Lp.ids.length; i++) { const a = Lp.ids[i], b = Lp.ids[(i + 1) % Lp.ids.length]; seen.add(a + ',' + b); seen.add(b + ',' + a); } loops.push(Lp); }
+    const newSet = new Set(map.values());
+    const isNew = Lp => Lp.ids.filter(i => newSet.has(i)).length > Lp.ids.length / 2;
+    const cen = Lp => mul(Lp.ids.reduce((s, i) => add(s, D.v[i]), [0, 0, 0]), 1 / Lp.ids.length);
+    const rad = (Lp, c) => Math.max(...Lp.ids.map(i => dist(D.v[i], c)));
+    const drawn = loops.filter(l => !isNew(l) && l.closed), holes = loops.filter(l => isNew(l) && l.closed);
+    let stitched = 0, tris = 0, unmatched = 0; const usedH = new Set();
+    // só a borda externa de cada peça costura (a interna é abertura: olho, boca); pareamento global pelo menor custo
+    const patchOf = (() => { const par = new Map(), fd = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+      for (const f of D.f) if (f && !f.some(i => newSet.has(i))) { for (const i of f) if (!par.has(i)) par.set(i, i); for (let k = 1; k < f.length; k++) par.set(fd(f[k]), fd(f[0])); }
+      return i => par.has(i) ? fd(i) : -1; })();
+    const outer = new Map();
+    for (const Ld of drawn) { const p = patchOf(Ld.ids[0]), r = rad(Ld, cen(Ld)); if (!outer.has(p) || outer.get(p).r < r) outer.set(p, { L: Ld, r }); }
+    const pairs = [];
+    for (const { L: Ld, r: rd } of outer.values()) { const cd = cen(Ld);
+      for (const Lh of holes) { const ch = cen(Lh), rh = rad(Lh, ch); if (rh < rd * 0.6 || dist(cd, ch) > rd * 0.5 + h) continue; pairs.push({ Ld, Lh, c: dist(cd, ch) + Math.abs(rh - rd) }); } }
+    pairs.sort((a, b) => a.c - b.c);
+    const usedD = new Set();
+    for (const { Ld, Lh } of pairs) {
+      if (usedD.has(Ld) || usedH.has(Lh)) continue; usedD.add(Ld); usedH.add(Lh);
+      const r = bridgeLoops(D, Lh, Ld, 0, this.bvh, (p, nn) => this._newVert(p, nn)); stitched++; tris += r.tris;
+    }
+    // furos que sobraram (folga apertada entre peças, sobra da costura): fecha com Grid Fill ou leque. Aberturas do
+    // desenho (olho, boca: todos os vértices são do desenho) ficam abertas
+    let filled = 0;
+    const openKey = new Set(drawn.filter(L => !usedD.has(L)).map(L => L.ids.slice().sort((x, y) => x - y).join(',')));
+    for (let pass = 0; pass < 2; pass++) {
+      D._edges = null; const sn = new Set(), rest = [];
+      for (const e of D.boundaryEdges()) { const k = e.a + ',' + e.b; if (sn.has(k)) continue; const Lp = borderLoop(D, e.a, e.b); if (!Lp) continue; for (let i = 0; i < Lp.ids.length; i++) { const a = Lp.ids[i], b = Lp.ids[(i + 1) % Lp.ids.length]; sn.add(a + ',' + b); sn.add(b + ',' + a); } if (Lp.closed && Lp.ids.length <= 32 && !openKey.has(Lp.ids.slice().sort((x, y) => x - y).join(','))) rest.push(Lp); }
+      if (!rest.length) break;
+      for (const Lh of rest) {
+        const r = Lh.ids.length >= 4 ? gridFill(D, Lh, this.bvh, (p, nn) => this._newVert(p, nn), 0) : null;
+        if (!r?.ok) { if (Lh.ids.length === 3) D.f.push(Lh.ids.slice()); else { const c = this._newVert(cen(Lh)); for (let i = 0; i < Lh.ids.length; i++) D.f.push([Lh.ids[i], Lh.ids[(i + 1) % Lh.ids.length], c]); } tris += Lh.ids.length; }
+        D._edges = null; filled++;
+      }
+    }
+    const openings = drawn.length - outer.size;
+    return { added, stitched, tris, unmatched: outer.size - stitched, openings, filled };
   }
   // com simetria: fica só com o lado positivo (o outro é espelhado ao usar)
   keepHalf() {

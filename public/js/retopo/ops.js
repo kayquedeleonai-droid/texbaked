@@ -126,8 +126,10 @@ export function bridgeLoops(R, A, B, segs, bvh, newVert) {
       // começa no par mais perto e no sentido que acompanha
       let bi = 0, bd = Infinity; b.forEach((x, i) => { const d = dist(P(x), P(a[0])); if (d < bd) { bd = d; bi = i; } });
       b = b.slice(bi).concat(b.slice(0, bi));
-      const fw = dist(P(a[1]), P(b[1])), bk = dist(P(a[1]), P(b[b.length - 1]));
-      if (bk < fw) b = [b[0], ...b.slice(1).reverse()];
+      // sentido pelo giro em volta da normal média (com tamanhos bem diferentes, comparar vizinhos engana)
+      const nrm = a.reduce((s, x) => add(s, R.n[x] || [0, 0, 0]), [0, 0, 0]);
+      const spin = ids => { const c = mul(ids.reduce((s, x) => add(s, P(x)), [0, 0, 0]), 1 / ids.length); let w = 0; for (let k = 0; k < ids.length; k++) w += dot(cross(sub(P(ids[k]), c), sub(P(ids[(k + 1) % ids.length]), c)), nrm); return w; };
+      if (Math.sign(spin(a)) !== Math.sign(spin(b))) b = [b[0], ...b.slice(1).reverse()];
     }
   } else if (dist(P(a[0]), P(b[0])) + dist(P(a[a.length - 1]), P(b[b.length - 1])) > dist(P(a[0]), P(b[b.length - 1])) + dist(P(a[a.length - 1]), P(b[0]))) b = b.slice().reverse();
   const closed = A.closed && B.closed;

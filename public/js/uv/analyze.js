@@ -162,24 +162,47 @@ export function detectSymmetry(mesh) {
   const P = mesh.pos;
   let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (const p of P) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], p[a]); mx[a] = Math.max(mx[a], p[a]); }
-  const diag = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1, q = diag * 2e-4;
-  const key = (x, y, z) => `${Math.round(x / q)},${Math.round(y / q)},${Math.round(z / q)}`;
-  const grid = new Map(); P.forEach((p, i) => grid.set(key(...p), i));
-  const findNear = (x, y, z) => {
-    const bx = Math.round(x / q), by = Math.round(y / q), bz = Math.round(z / q);
-    for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const i = grid.get(`${bx + dx},${by + dy},${bz + dz}`); if (i !== undefined) return i;
-    }
-    return -1;
-  };
+  const diag = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1;
+  // tolerância crescente: malha modelada espelhada bate em 2e-4; retopo feita à mão dos dois lados (vértices grudados
+  // na superfície) só bate com folga maior. Para na menor tolerância que dá simetria boa
   let best = null;
-  for (let ax = 0; ax < 3; ax++) {
-    const c = (mn[ax] + mx[ax]) / 2;
-    const map = new Int32Array(P.length).fill(-1);
-    let ok = 0;
-    P.forEach((p, i) => { const m = p.slice(); m[ax] = 2 * c - p[ax]; const j = findNear(...m); if (j >= 0) { map[i] = j; ok++; } });
-    const score = ok / P.length;
-    if (!best || score > best.score) best = { axis: ax, center: c, score, map, tol: q * 1.5 };
+  for (const rel of [2e-4, 1e-3, 3e-3, 8e-3]) {
+    const q = diag * rel;
+    const key = (x, y, z) => `${Math.round(x / q)},${Math.round(y / q)},${Math.round(z / q)}`;
+    const grid = new Map(); P.forEach((p, i) => { const k = key(...p); (grid.get(k) || grid.set(k, []).get(k)).push(i); });
+    const findNear = (x, y, z) => {
+      const bx = Math.round(x / q), by = Math.round(y / q), bz = Math.round(z / q); let bi = -1, bd = q * q * 2.25;
+      for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const L = grid.get(`${bx + dx},${by + dy},${bz + dz}`); if (!L) continue;
+        for (const i of L) { const p = P[i], d = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2; if (d < bd) { bd = d; bi = i; } }
+      }
+      return bi;
+    };
+    let lvl = null;
+    for (let ax = 0; ax < 3; ax++) {
+      const c = (mn[ax] + mx[ax]) / 2;
+      const map = new Int32Array(P.length).fill(-1);
+      let ok = 0;
+      P.forEach((p, i) => { const m = p.slice(); m[ax] = 2 * c - p[ax]; const j = findNear(...m); if (j >= 0) { map[i] = j; ok++; } });
+      // par tem que ser recíproco (folga grande não pode casar dois com um)
+      let rec = 0; for (let i = 0; i < map.length; i++) if (map[i] >= 0 && map[map[i]] === i) rec++; else map[i] = -1;
+      const score = rec / P.length;
+      if (!lvl || score > lvl.score) lvl = { axis: ax, center: c, score, map, tol: q * 1.5, rel };
+    }
+    if (!best || lvl.score > best.score + 0.02) best = lvl;
+    if (best.score >= 0.95) break;
+  }
+  // sobra (retopo feita à mão: um ou outro vértice fora da folga): casa os que faltam pelo mais perto, recíproco,
+  // até 3% da diagonal. Sem isso a face fica fora do espelhamento e vira caco solto na UV
+  if (best && best.score >= 0.85) {
+    const { axis: ax, center: c, map } = best, lim = (diag * 0.03) ** 2;
+    const free = []; for (let i = 0; i < map.length; i++) if (map[i] < 0 && Math.abs(P[i][ax] - c) > best.tol) free.push(i);
+    if (free.length && free.length < 4000) {
+      const near = i => { const m = P[i].slice(); m[ax] = 2 * c - m[ax]; let bj = -1, bd = lim; for (const j of free) { if (j === i) continue; const d = (P[j][0] - m[0]) ** 2 + (P[j][1] - m[1]) ** 2 + (P[j][2] - m[2]) ** 2; if (d < bd) { bd = d; bj = j; } } return bj; };
+      const nn = new Map(free.map(i => [i, near(i)]));
+      let add = 0; for (const [i, j] of nn) if (j >= 0 && nn.get(j) === i) { map[i] = j; add++; }
+      best.filled = add;
+    }
   }
   return best;
 }
@@ -189,24 +212,59 @@ export function applyMirror(mesh, sym, side = 1) {
   const sd = p => (P[p][axis] - center) * side;          // >0 lado que manda, <0 lado espelho
   const faceKey = vs => vs.slice().sort((a, b) => a - b).join(',');
   const byKey = new Map(); mesh.faces.forEach((f, fi) => byKey.set(faceKey(f.v), fi));
+  const cuts0 = mesh.edges.map(e => e.cut);
   // corta no meio: arestas em cima do plano de simetria
   let crossing = 0;
   for (const e of mesh.edges) if (Math.abs(sd(e.a)) <= tol && Math.abs(sd(e.b)) <= tol && e.faces.length > 1) e.cut = true;
-  const follow = new Map();
+  const follow = new Map(), why = { byCenter: 0, none: 0 };
+  // centros das faces do lado que manda, para o casamento por proximidade
+  const fc = fi => { const f = mesh.faces[fi], c = [0, 0, 0]; for (const v of f.v) { c[0] += P[v][0]; c[1] += P[v][1]; c[2] += P[v][2]; } return c.map(x => x / f.v.length); };
+  let el = 0, en = 0; for (const e of mesh.edges) { if (en > 3000) break; el += Math.hypot(P[e.a][0] - P[e.b][0], P[e.a][1] - P[e.b][1], P[e.a][2] - P[e.b][2]); en++; }
+  const cell = Math.max(1e-9, (el / (en || 1)) * 0.6), ck = c => c.map(x => Math.floor(x / cell)).join(',');
+  const lgrid = new Map();
+  mesh.faces.forEach((f, fi) => { if (f.v.some(v => sd(v) < -tol)) return; const k = ck(fc(fi)); (lgrid.get(k) || lgrid.set(k, []).get(k)).push(fi); });
+  const nearFace = fi => {
+    const f = mesh.faces[fi], c = fc(fi); c[axis] = 2 * center - c[axis];
+    const b = c.map(x => Math.floor(x / cell)); let best = -1, bd = (cell * 0.8) ** 2;
+    for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (const g of lgrid.get([b[0] + dx, b[1] + dy, b[2] + dz].join(',')) || []) {
+      if (mesh.faces[g].v.length !== f.v.length) continue; const q = fc(g), d = (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2 + (q[2] - c[2]) ** 2; if (d < bd) { bd = d; best = g; } }
+    if (best < 0) return null;
+    const L = mesh.faces[best], corners = f.v.map(v => { const m = P[v].slice(); m[axis] = 2 * center - m[axis]; let bk = -1, bdd = Infinity; L.v.forEach((w, k) => { const d = (P[w][0] - m[0]) ** 2 + (P[w][1] - m[1]) ** 2 + (P[w][2] - m[2]) ** 2; if (d < bdd) { bdd = d; bk = k; } }); return bk; });
+    if (new Set(corners).size !== corners.length) return null;
+    return { leader: best, corners };
+  };
   mesh.faces.forEach((f, fi) => {
     const s = f.v.map(sd);
     if (s.some(x => x < -tol) && s.some(x => x > tol)) { crossing++; return; }
     if (!s.some(x => x < -tol)) return;                    // não está no lado espelho
     const mv = f.v.map(v => map[v]);
-    if (mv.some(v => v < 0)) return;
-    const li = byKey.get(faceKey(mv));
-    if (li === undefined || li === fi) return;
-    const L = mesh.faces[li];
-    follow.set(fi, { leader: li, corners: f.v.map(v => L.v.indexOf(map[v])) });
+    const li = mv.some(v => v < 0) ? undefined : byKey.get(faceKey(mv));
+    if (li !== undefined && li !== fi) { const L = mesh.faces[li]; follow.set(fi, { leader: li, corners: f.v.map(v => L.v.indexOf(map[v])) }); return; }
+    // vértice casado com o vizinho errado (retopo à mão, folga grande): casa a face pelo centro espelhado
+    const g = nearFace(fi);
+    if (g) { follow.set(fi, g); why.byCenter++; } else why.none++;
   });
-  // separa o lado espelho do lado que manda (costura entre faces seguidoras e não seguidoras)
+  // ilha inteira ou nada: se a topologia dos dois lados não bate em parte da ilha (retopo feita à mão, tampa e junção
+  // diferentes de cada lado), espelhar só uma parte picota a ilha em cacos; nesse caso a ilha fica como está
+  {
+    mesh.rebuildFromCuts();
+    for (const I of mesh.computeIslands()) {
+      // faces só do lado espelho (as que cruzam o plano ficam fora da conta: são das duas metades)
+      const mirrorSide = I.faces.filter(f => { const s = mesh.faces[f].v.map(sd); return s.some(x => x < -tol) && !s.some(x => x > tol); });
+      if (!mirrorSide.length) continue;
+      const whole = mirrorSide.every(f => follow.has(f));
+      if (!whole) for (const f of mirrorSide) follow.delete(f);
+    }
+  }
+  // quase nada casou (geometria dos dois lados diferente): desfaz o corte no plano e não mexe em nada
+  let mirrorFaces = 0; mesh.faces.forEach(f => { if (f.v.some(v => sd(v) < -tol)) mirrorFaces++; });
+  if (follow.size < mirrorFaces * 0.5) { mesh.edges.forEach((e, i) => e.cut = cuts0[i]); mesh.rebuildFromCuts(); return { followers: 0, crossing, aborted: true, matched: follow.size, total: mirrorFaces }; }
+  // separa o lado espelho do lado que manda (costura entre faces seguidoras e não seguidoras). O resto volta às
+  // costuras de antes (o corte no plano só fica onde separa uma metade espelhada)
   const ek = (a, b) => a < b ? a + ',' + b : b + ',' + a;
   const byEdge = new Map(); mesh.edges.forEach(e => byEdge.set(ek(e.a, e.b), e));
+  const leaderSet = new Set([...follow.values()].map(x => x.leader));
+  mesh.edges.forEach((e, i) => { if (e.faces.length >= 2 && !e.faces.some(([f]) => follow.has(f) || leaderSet.has(f))) e.cut = cuts0[i]; });
   for (const e of mesh.edges) {
     if (e.faces.length < 2) continue;
     const fl = e.faces.map(([f]) => follow.has(f));

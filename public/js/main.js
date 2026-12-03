@@ -26,7 +26,7 @@ const DEFAULTS = {
   material: { normalStrength: 1, normalDirectX: false, aoTex: 1, aoTexDirect: 0.6, specular: 1, emissive: 1, defaultRough: 0.6 },
   metal: { env: 'studio', useView: true, viewAzimuth: 20, viewElevation: 25, reflection: 1, contrast: 1, edges: 0.5, cavity: 0.4 },
   paint: { strength: 1 },
-  high: { enabled: false, cage: 0.02, strength: 1, light: true },
+  high: { enabled: false, cage: 0.02, strength: 1, light: true, color: true },
   style: { mode: 'real', strength: 1, bands: 3, brush: 0.5, outline: 0.5, levels: 24, dither: true, posterize: false, shadowColor: '#5a5f8c', lightColor: '#fff1d6' },
   output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
 };
@@ -186,6 +186,7 @@ mount($('#ctlAO'), [
 mount($('#ctlHigh'), [
   slider('high.cage', 'Distância', 0.002, 0.15, 0.001, v => (v * 100).toFixed(1) + '%', { def: 0.02, tip: 'Distância de projeção do low até o high (em % do tamanho do modelo). Aumente se surgirem falhas.' }),
   slider('high.strength', 'Força do relevo', 0, 2, 0.05, f2, { ...C, def: 1 }),
+  toggle('high.color', 'Transferir cor do high', { ...C, tip: 'Usa a textura de cor do high poly (GLB com textura ou a importada aqui) como cor base do low, projetada pela gaiola na UV nova.' }),
   toggle('high.light', 'Sombra e AO do high', { tip: 'A iluminação é calculada na geometria do high poly: parafusos e sulcos projetam sombra real' }),
 ]);
 mount($('#ctlGI'), [
@@ -1025,16 +1026,32 @@ async function openHigh(file) {
   try {
     const m = await loadModelFile(file, { upAxis: state.upAxis, allowNoUV: true });
     state.highFile = file; state.highModel = m;
-    baker.setHigh(m);
+    baker.setHigh(m); baker.setHighBase(null); state.highBaseName = null;
+    // textura de cor do high (GLB com textura embutida)
+    try {
+      const tx = (await extractGLBTextures(file)).find(f => classifyTexture(f.name).channel === 'base');
+      if (tx) { const e = await loadTexture(tx, 'base'); baker.setHighBase(e.tex); state.highBaseName = tx.name; }
+    } catch (e) { console.warn(e); }
     S.high.enabled = true; syncAll();
     const info = $('#highInfo'); info.hidden = false;
-    info.innerHTML = `<b>${esc(file.name)}</b><br>${m.tris.toLocaleString('pt-BR')} triângulos` +
+    info.innerHTML = `<b>${esc(file.name)}</b><br>${m.tris.toLocaleString('pt-BR')} triângulos` + `<br>Cor: <b id="hiColName">${state.highBaseName ? esc(state.highBaseName) : 'nenhuma'}</b> <button class="mini" id="btnHiCol">Importar cor…</button> <button class="mini" id="btnHiColFlip" title="Use se a cor transferida sair deslocada (boca no queixo, olho na testa): alguns GLB trazem a UV no padrão do OBJ">⇅ Inverter V</button>` +
       (state.model && m.bounds.center.distanceTo(state.model.bounds.center) > state.model.bounds.radius * 0.2 ? '<span class="warn">⚠ Está longe do low poly: exporte os dois na mesma posição.</span>' : '');
+    $('#btnHiCol').onclick = () => $('#fileHiCol').click();
+    $('#btnHiColFlip').onclick = () => {
+      const t = baker.hiBase; if (!t) return toast('Importe a textura de cor do high primeiro.');
+      t.flipY = !t.flipY; t.needsUpdate = true; baker.setHighBase(t); changed('final');
+      toast(`Cor do high com V ${t.flipY ? 'no padrão OBJ' : 'invertido (padrão glTF)'}. Refaça o bake para ver.`, 'ok');
+    };
     changed();
-    toast(`High poly carregado: ${m.tris.toLocaleString('pt-BR')} triângulos.`, 'ok');
+    toast(`High poly carregado: ${m.tris.toLocaleString('pt-BR')} triângulos${state.highBaseName ? ', com textura de cor' : ''}.`, 'ok');
   } catch (e) { console.error(e); toast('Falha ao abrir o high poly: ' + e.message); }
   finally { setBusy(null); }
 }
+$('#fileHiCol').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { const en = await loadTexture(f, 'base'); baker.setHighBase(en.tex); state.highBaseName = f.name; const n = document.getElementById('hiColName'); if (n) n.textContent = f.name; changed('final'); toast('Cor do high importada.', 'ok'); }
+  catch (err) { toast('Falha ao ler a textura: ' + err.message); }
+});
 $('#fileHigh').addEventListener('change', e => { const f = e.target.files[0]; if (f) openHigh(f); e.target.value = ''; });
 { const d = $('#dropHigh');
   d.addEventListener('dragover', ev => { ev.preventDefault(); ev.stopPropagation(); d.classList.add('over'); });
@@ -1562,7 +1579,7 @@ function showSym(s) {
   const el = $('#uvSym'); el.hidden = false;
   if (!s) { el.textContent = 'Sem malha.'; return; }
   const ok = s.score >= 0.6;
-  el.innerHTML = `${ok ? '✓' : '✗'} Simetria no eixo <b>${'XYZ'[s.axis]}</b>: <b>${Math.round(s.score * 100)}%</b> dos vértices com correspondente.${ok ? '' : '<span class="warn">Simetria insuficiente para espelhamento.</span>'}`;
+  el.innerHTML = `${ok ? '✓' : '✗'} Simetria no eixo <b>${'XYZ'[s.axis]}</b>: <b>${Math.round(s.score * 100)}%</b> dos vértices com correspondente${(s.rel ?? 0) > 1e-3 ? ` (aproximada, folga de ${(s.rel * 100).toFixed(1)}% do tamanho: lados parecidos, não idênticos; o espelhamento só usa faces com par exato)` : ''}.${ok ? '' : '<span class="warn">Simetria insuficiente para espelhamento.</span>'}`;
   return s;
 }
 uv.onModeChange = v => setUVMode(v);
@@ -1627,7 +1644,7 @@ window.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); rt.undoStep(k === 'y' || e.shiftKey ? 1 : -1); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
-    const map = { q: () => setRtMode('draw'), e: () => setRtMode('ring'), d: () => setRtMode('stroke'), w: () => setRtMode('move'), r: () => setRtMode('relax'), f: () => rt.fillPending(), b: () => rt.markBorder(), g: () => rt.gridFillMarked(), enter: () => rt.mode === 'stroke' && rt.strokesToQuads(), escape: () => { rt.pending = []; rt.marked = []; rt.refresh(); } };
+    const map = { q: () => setRtMode('draw'), e: () => setRtMode('ring'), d: () => setRtMode('stroke'), w: () => setRtMode('move'), r: () => setRtMode('relax'), f: () => rt.fillPending(), b: () => rt.markBorder(), n: () => rt.newChain(), g: () => rt.gridFillMarked(), enter: () => rt.mode === 'stroke' && rt.strokesToQuads(), escape: () => { rt.pending = []; rt.marked = []; rt.refresh(); } };
     if (map[k]) { e.preventDefault(); map[k](); }
     return;
   }
@@ -1692,11 +1709,13 @@ function setRtMode(m) {
   $('#rtTip').innerHTML = rtTips[m];
   $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring' && m !== 'stroke'; $('#rtBrushCtl').hidden = m !== 'relax' && m !== 'move';
   $('#rtStrokeBtns').hidden = m !== 'stroke';
-  if (m === 'stroke') { $('#rtRingBtns').hidden = true; [...$('#rtRingCtl').children].forEach((r, i) => r.hidden = i > 0); } else [...$('#rtRingCtl').children].forEach(r => r.hidden = false);
+  if (m === 'stroke') { $('#rtRingBtns').hidden = true; [...$('#rtRingCtl').children].forEach((r, i) => r.hidden = i !== 2); } else [...$('#rtRingCtl').children].forEach(r => r.hidden = false);
   rt.pending = []; rt.refresh();
 }
 $('#rtMode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setRtMode(b.dataset.v); });
 const rtRingRows = [
+  seg(null, 'Tipo de loop', [['slice', 'Corte'], ['project', 'Projetado']], { get: () => rt.opt.ringKind, set: v => { rt.opt.ringKind = v; }, kind: 'view', tip: 'Corte: plano atravessando braço, perna, pescoço, dedo. Projetado: elipse desenhada na tela e projetada na superfície (olhos, boca, narinas, orelhas) — loops concêntricos se ligam sozinhos.' }),
+  slider(null, 'Achatamento', 0.15, 1, 0.05, v => Math.round(v * 100) + '%', { get: () => rt.opt.ellipseRatio, set: v => rt.opt.ellipseRatio = v, kind: 'view', tip: 'Altura da elipse projetada em relação à largura (Shift+roda durante o arraste).' }),
   slider(null, 'Segmentos do loop', 3, 48, 1, v => v, { get: () => rt.opt.ringCount, set: v => { rt.opt.ringCount = v; rt.redoLastRing(); }, kind: 'view', tip: 'Também ajustável com a roda do mouse durante o arraste. Alterar este valor refaz o último loop.' }),
   slider(null, 'Loops intermediários', 0, 16, 1, v => v, { get: () => rt.opt.bridgeSegs, set: v => { rt.opt.bridgeSegs = v; rt.redoLastRing(); }, kind: 'view', tip: 'Loops criados pelo bridge entre o loop novo e o anterior. Alterar este valor refaz o último bridge.' }),
   toggle(null, 'Bridge automático', { get: () => rt.opt.autoBridge, set: v => rt.opt.autoBridge = v, kind: 'view', tip: 'Conecta cada loop novo ao anterior com quads (mesmo número de segmentos).' }),
@@ -1706,12 +1725,14 @@ $('#rtTopoCtl').appendChild(slider(null, 'Grid Fill: divisões', 0, 16, 1, v => 
 $('#rtBrushCtl').appendChild(slider(null, 'Raio do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
 [
   slider(null, 'Quads (alvo)', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AssaultCube, 300 a 1.500 quads costumam ser suficientes.' }),
+  toggle(null, 'Manter loops desenhados', { get: () => rt.opt.keepDrawn !== false, set: v => rt.opt.keepDrawn = v, kind: 'view', tip: 'O remesh preenche só o que ainda não foi desenhado (loops de olhos, boca, articulações) e costura as bordas.' }),
   toggle(null, 'Quinas vivas', { get: () => rt.opt.sharp, set: v => rt.opt.sharp = v, kind: 'view', tip: 'Arestas duras da referência (dobra acima de 40°) e cantos ficam exatos no remesh, com vincos na subdivisão.' }),
   seg(null, 'Regularidade', [[0, 'Baixa'], [1, 'Média'], [2, 'Alta']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Média/Alta: gera uma base mais grossa e subdivide. Reduz polos (vértices com valência diferente de 4), com possível perda de detalhes finos.' }),
 ].forEach(r => $('#rtRemeshCtl').appendChild(r));
 [
   toggle(null, 'Simetria', { get: () => rt.opt.symmetry, set: v => { rt.opt.symmetry = v; rt.refresh(); }, kind: 'view', tip: 'Modele apenas um lado: o outro é exibido em azul e gerado espelhado ao enviar ou exportar. Vértices próximos ao plano de simetria são fixados nele.' }),
   seg(null, 'Eixo', [[0, 'X'], [1, 'Y'], [2, 'Z']], { get: () => rt.opt.symAxis, set: v => { rt.opt.symAxis = +v; rt.refresh(); }, kind: 'view' }),
+  toggle(null, 'Mostrar polos', { get: () => rt.opt.showPoles, set: v => { rt.opt.showPoles = v; rt.refresh(); }, kind: 'view', tip: 'Vértices com 3 arestas em azul e com 5 ou mais em laranja. Em topologia de animação, polos ficam fora das articulações e da boca/olhos.' }),
   toggle(null, 'Raio-X', { get: () => rt.opt.xray, set: v => { rt.opt.xray = v; rt.refresh(); }, kind: 'view', tip: 'Exibe e permite selecionar vértices do lado oculto.' }),
 ].forEach(r => $('#rtOptCtl').appendChild(r));
 setRtMode('draw');
@@ -1722,7 +1743,7 @@ function rtStats(st) {
   el.innerHTML = `<span>Vértices: <b>${st.verts}</b></span><span>Quads: <b>${st.quads}</b>${st.tris ? ` · tri: <b>${st.tris}</b>` : ''}</span>
     <span class="${st.poles > st.verts * 0.15 ? 'bad' : ''}" title="Vértices internos com valência diferente de 4">Polos: <b>${st.poles}</b></span><span>Arestas de borda: <b>${st.open}</b></span>
     <span class="${tris > 4000 ? 'bad' : tris ? 'good' : ''}" title="Triângulos renderizados pelo jogo${st.mirrored ? ' (incluindo o lado espelhado)' : ''}">Triângulos: <b>${tris.toLocaleString('pt-BR')}</b> tri</span>${rt.pending.length ? `<span>Pendentes: <b>${rt.pending.length}/4</b></span>` : ''}`;
-  rtRingRows[0].sync();
+  rtRingRows.forEach(r => r.sync?.());
 }
 function rtRefInfo(name, m) { $('#rtRefInfo').innerHTML = `<b>${esc(name)}</b> · ${m.tris.toLocaleString('pt-BR')} triângulos`; }
 function rtPickDefaultRef() {
@@ -1740,7 +1761,7 @@ const RT_ACTIONS = {
   refModel: () => { if (!state.model) return toast('Nenhum modelo carregado.'); rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); },
   refHigh: () => { if (!state.highModel) return toast('Nenhum high poly carregado (BAKE → 01 Modelo → High poly).'); rt.setReference(state.highModel, state.highFile); rtRefInfo(state.highFile.name + ' (high)', state.highModel); },
   refFile: () => $('#fileRtRef').click(),
-  bridge: () => rt.bridgeLast(), cap: () => rt.capLast(), gridfill: () => rt.gridFillMarked(), subdiv: () => rt.subdivide(), shrink: () => rt.shrinkwrap(),
+  bridge: () => rt.bridgeLast(), cap: () => rt.capLast(), chain: () => rt.newChain(), gridfill: () => rt.gridFillMarked(), subdiv: () => rt.subdivide(), shrink: () => rt.shrinkwrap(),
   strokes: () => rt.strokesToQuads(), clearStrokes: () => rt.clearStrokes(),
   remesh: () => { if (!rt.bvh) return toast('Defina a malha de referência.'); setBusy('Gerando remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
   relaxAll: () => rt.relaxAll(), clear: () => rt.clear(),

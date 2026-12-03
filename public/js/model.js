@@ -72,8 +72,17 @@ export function buildModel(root, { name = 'modelo', upAxis = 'y', allowNoUV = fa
     meshCount++;
     let g = obj.geometry;
     if (!g.attributes.position) return;
+    // personagem com esqueleto (Mixamo, FBX/GLB rigado): aplica os ossos para pegar a pose real
+    if (obj.isSkinnedMesh && obj.skeleton) {
+      obj.skeleton.update();
+      g = g.clone();
+      const P0 = g.attributes.position, tmp = new THREE.Vector3();
+      for (let i = 0; i < P0.count; i++) { obj.getVertexPosition(i, tmp); P0.setXYZ(i, tmp.x, tmp.y, tmp.z); }
+      g.deleteAttribute('normal'); g.computeVertexNormals();
+      warnings.add('Malha com esqueleto: lida na pose de bind (a pose do rig).');
+    }
     if (g.index) g = g.toNonIndexed();
-    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.normal) { smoothNormals(g, 60); warnings.add(`"${obj.name || 'malha'}" veio sem normais: suavizadas (quinas acima de 60° ficam vivas).`); }
     const P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv;
     if (!U && !allowNoUV) { warnings.add(`"${obj.name || 'malha'}" não tem UV e foi ignorada.`); return; }
     if (!U) missingUV++;
@@ -251,6 +260,31 @@ export function matchGroupToSet(groupNames, setName) {
 
 // GLB já traz as texturas PBR dentro: tira de lá com nomes que o TexBaked reconhece.
 // metallicRoughness do glTF: G = rugosidade, B = metal (R costuma ser lixo ou AO): separa em mapas próprios.
+// Normais suaves numa malha não indexada (OBJ sem "vn"): junta os cantos pela posição e soma as normais das faces
+// vizinhas com até maxDeg de diferença. computeVertexNormals() numa malha não indexada dá sombreado facetado, e o bake
+// de uma low de personagem saía com cada quad de um tom
+export function smoothNormals(g, maxDeg = 60) {
+  const P = g.attributes.position.array, n = P.length / 9, cosT = Math.cos(maxDeg * Math.PI / 180);
+  let mn = Infinity, mx = -Infinity; for (let i = 0; i < P.length; i++) { if (P[i] < mn) mn = P[i]; if (P[i] > mx) mx = P[i]; }
+  const q = Math.max(1e-9, (mx - mn) * 1e-6), key = i => `${Math.round(P[i] / q)},${Math.round(P[i + 1] / q)},${Math.round(P[i + 2] / q)}`;
+  const FN = new Float32Array(n * 3), groups = new Map();
+  for (let t = 0; t < n; t++) {
+    const o = t * 9, ax = P[o + 3] - P[o], ay = P[o + 4] - P[o + 1], az = P[o + 5] - P[o + 2], bx = P[o + 6] - P[o], by = P[o + 7] - P[o + 1], bz = P[o + 8] - P[o + 2];
+    FN[t * 3] = ay * bz - az * by; FN[t * 3 + 1] = az * bx - ax * bz; FN[t * 3 + 2] = ax * by - ay * bx; // peso = área
+    for (let c = 0; c < 3; c++) { const k = key(o + c * 3); (groups.get(k) || groups.set(k, []).get(k)).push(t); }
+  }
+  const out = new Float32Array(P.length), unit = t => { const x = FN[t * 3], y = FN[t * 3 + 1], z = FN[t * 3 + 2], l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+  for (let t = 0; t < n; t++) {
+    const ft = unit(t);
+    for (let c = 0; c < 3; c++) {
+      let sx = 0, sy = 0, sz = 0;
+      for (const u of groups.get(key(t * 9 + c * 3))) { const fu = unit(u); if (u === t || ft[0] * fu[0] + ft[1] * fu[1] + ft[2] * fu[2] >= cosT) { sx += FN[u * 3]; sy += FN[u * 3 + 1]; sz += FN[u * 3 + 2]; } }
+      const l = Math.hypot(sx, sy, sz) || 1; out[t * 9 + c * 3] = sx / l; out[t * 9 + c * 3 + 1] = sy / l; out[t * 9 + c * 3 + 2] = sz / l;
+    }
+  }
+  g.setAttribute('normal', new THREE.BufferAttribute(out, 3));
+}
+
 export async function extractGLBTextures(file) {
   if (!/\.glb$/i.test(file.name)) return [];
   const buf = await file.arrayBuffer(), dv = new DataView(buf);
