@@ -337,3 +337,4 @@ button.ghost.strong{color:var(--bone);border-color:var(--grime2)}
 button.mini{background:var(--deep);border:1px solid var(--grime2);border-radius:3px;color:var(--bone);font-size:12px;font-weight:600;padding:1px 7px;margin-left:4px;cursor:pointer}
 button.mini:hover{border-color:var(--forge)}
 #modelInfo .ok{display:block;margin-top:4px;font-size:12.5px}
+#rtMode button{white-space:nowrap;font-size:12.5px;padding-left:2px;padding-right:2px}

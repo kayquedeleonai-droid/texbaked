@@ -1627,7 +1627,7 @@ window.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); rt.undoStep(k === 'y' || e.shiftKey ? 1 : -1); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
-    const map = { q: () => setRtMode('draw'), e: () => setRtMode('ring'), r: () => setRtMode('relax'), f: () => rt.fillPending(), escape: () => { rt.pending = []; rt.refresh(); } };
+    const map = { q: () => setRtMode('draw'), e: () => setRtMode('ring'), d: () => setRtMode('stroke'), w: () => setRtMode('move'), r: () => setRtMode('relax'), f: () => rt.fillPending(), b: () => rt.markBorder(), g: () => rt.gridFillMarked(), enter: () => rt.mode === 'stroke' && rt.strokesToQuads(), escape: () => { rt.pending = []; rt.marked = []; rt.refresh(); } };
     if (map[k]) { e.preventDefault(); map[k](); }
     return;
   }
@@ -1677,18 +1677,22 @@ function setBusy(msg) {
 
 
 // ---------- RETOPOLOGIA ----------
-const rtState = { ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, remeshFaces: 1500, levels: 1, symmetry: false, symAxis: 0, xray: false };
+const rtState = { sharp: true, gridSpan: 0, ringCount: 12, bridgeSegs: 2, autoBridge: true, brushPx: 60, remeshFaces: 1500, levels: 1, symmetry: false, symAxis: 0, xray: false };
 const rt = new RetopoTool({ view, toast, onChange: st => rtStats(st) });
 Object.assign(rt.opt, rtState);
 const rtTips = {
-  draw: 'Clique na superfície para criar vértices: <b>4 vértices formam um quad</b> (vértices existentes podem ser reutilizados). <kbd>F</kbd> com 3 vértices cria um triângulo. <kbd>Ctrl</kbd>+arrastar uma borda <b>extruda uma fileira</b>. Arraste um vértice para movê-lo; soltar sobre outro faz a solda. <kbd>Shift</kbd>+clique remove. <kbd>Esc</kbd> limpa a seleção pendente.',
+  draw: 'Clique na superfície para criar pontos. <kbd>Shift</kbd>: mostra o quad entre os pontos/bordas em volta do cursor; <b>Shift+clique</b> cria. <kbd>Ctrl</kbd> sobre uma aresta: mostra o novo loop; <b>Ctrl+clique</b> insere; <b>Ctrl+arrastar</b> uma borda extruda uma fileira. <b>Arrastar uma aresta</b> desliza o loop; arrastar um vértice move (soltar sobre outro solda). <b>Ctrl+Shift+clique</b> apaga vértice, loop ou face. 4 cliques seguidos também formam um quad; <kbd>F</kbd> com 3 cria triângulo.',
+  stroke: 'Desenhe <b>traços</b> sobre a superfície. Traços que se cruzam viram uma <b>grade de quads</b> nos cruzamentos; traços só paralelos viram fileiras ligadas (com os segmentos do loop). <kbd>Enter</kbd> gera os quads. <kbd>Alt</kbd>+arrastar orbita a câmera.',
+  move: 'Pincel de mover: arraste para puxar os vértices dentro do círculo, com queda suave, mantendo na superfície. <kbd>Alt</kbd>+arrastar orbita a câmera.',
   ring: 'Arraste uma linha <b>atravessando</b> o braço, cano ou perna para gerar um loop em volta da seção. A <b>roda do mouse durante o arraste</b> define os segmentos. Com bridge automático, cada loop novo é conectado ao anterior. <kbd>Alt</kbd>+arrastar orbita a câmera.',
   relax: 'Pincel de relax: regulariza a distribuição dos quads mantendo os vértices na superfície. <kbd>Alt</kbd>+arrastar orbita a câmera.',
 };
 function setRtMode(m) {
   rt.mode = m; $('#rtMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === m));
   $('#rtTip').innerHTML = rtTips[m];
-  $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring'; $('#rtBrushCtl').hidden = m !== 'relax';
+  $('#rtRingCtl').hidden = $('#rtRingBtns').hidden = m !== 'ring' && m !== 'stroke'; $('#rtBrushCtl').hidden = m !== 'relax' && m !== 'move';
+  $('#rtStrokeBtns').hidden = m !== 'stroke';
+  if (m === 'stroke') { $('#rtRingBtns').hidden = true; [...$('#rtRingCtl').children].forEach((r, i) => r.hidden = i > 0); } else [...$('#rtRingCtl').children].forEach(r => r.hidden = false);
   rt.pending = []; rt.refresh();
 }
 $('#rtMode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setRtMode(b.dataset.v); });
@@ -1698,9 +1702,11 @@ const rtRingRows = [
   toggle(null, 'Bridge automático', { get: () => rt.opt.autoBridge, set: v => rt.opt.autoBridge = v, kind: 'view', tip: 'Conecta cada loop novo ao anterior com quads (mesmo número de segmentos).' }),
 ];
 rtRingRows.forEach(r => $('#rtRingCtl').appendChild(r));
+$('#rtTopoCtl').appendChild(slider(null, 'Grid Fill: divisões', 0, 16, 1, v => v ? v + ' × resto' : 'auto', { get: () => rt.opt.gridSpan, set: v => rt.opt.gridSpan = v, kind: 'view', tip: 'Quantos quads num dos lados do Grid Fill (o outro lado completa a borda). Auto: o mais quadrado possível.' }));
 $('#rtBrushCtl').appendChild(slider(null, 'Raio do pincel', 15, 200, 1, v => v + ' px', { get: () => rt.opt.brushPx, set: v => rt.opt.brushPx = v, kind: 'view' }));
 [
   slider(null, 'Quads (alvo)', 100, 12000, 50, v => v.toLocaleString('pt-BR'), { get: () => rt.opt.remeshFaces, set: v => rt.opt.remeshFaces = v, kind: 'view', tip: 'Quantidade aproximada de quads. Para o AssaultCube, 300 a 1.500 quads costumam ser suficientes.' }),
+  toggle(null, 'Quinas vivas', { get: () => rt.opt.sharp, set: v => rt.opt.sharp = v, kind: 'view', tip: 'Arestas duras da referência (dobra acima de 40°) e cantos ficam exatos no remesh, com vincos na subdivisão.' }),
   seg(null, 'Regularidade', [[0, 'Baixa'], [1, 'Média'], [2, 'Alta']], { get: () => rt.opt.levels, set: v => rt.opt.levels = +v, kind: 'view', tip: 'Média/Alta: gera uma base mais grossa e subdivide. Reduz polos (vértices com valência diferente de 4), com possível perda de detalhes finos.' }),
 ].forEach(r => $('#rtRemeshCtl').appendChild(r));
 [
@@ -1734,7 +1740,8 @@ const RT_ACTIONS = {
   refModel: () => { if (!state.model) return toast('Nenhum modelo carregado.'); rt.setReference(state.model, state.modelFile); rtRefInfo(state.modelFile.name, state.model); },
   refHigh: () => { if (!state.highModel) return toast('Nenhum high poly carregado (BAKE → 01 Modelo → High poly).'); rt.setReference(state.highModel, state.highFile); rtRefInfo(state.highFile.name + ' (high)', state.highModel); },
   refFile: () => $('#fileRtRef').click(),
-  bridge: () => rt.bridgeLast(), cap: () => rt.capLast(),
+  bridge: () => rt.bridgeLast(), cap: () => rt.capLast(), gridfill: () => rt.gridFillMarked(), subdiv: () => rt.subdivide(), shrink: () => rt.shrinkwrap(),
+  strokes: () => rt.strokesToQuads(), clearStrokes: () => rt.clearStrokes(),
   remesh: () => { if (!rt.bvh) return toast('Defina a malha de referência.'); setBusy('Gerando remesh…'); setTimeout(() => { try { rt.remesh(); } finally { setBusy(null); } }, 30); },
   relaxAll: () => rt.relaxAll(), clear: () => rt.clear(),
   undo: () => rt.undoStep(-1), redo: () => rt.undoStep(1),

@@ -4,7 +4,7 @@ import { RMesh } from './mesh.js';
 import { sub, add, mul, dot, norm, dist } from './geo.js';
 
 // todos os cruzamentos de um raio infinito (o + t·d) com a malha
-export function rayAll(bvh, o, d) {
+export function rayAll(bvh, o, d, withSign = false) {
   const T = bvh.tri, inv = [1 / d[0], 1 / d[1], 1 / d[2]], out = [];
   const stack = [0];
   while (stack.length) {
@@ -28,12 +28,13 @@ export function rayAll(bvh, o, d) {
       const u = (sx * px + sy * py + sz * pz) * id; if (u < 0 || u > 1) continue;
       const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
       const v = (d[0] * qx + d[1] * qy + d[2] * qz) * id; if (v < 0 || u + v > 1) continue;
-      out.push((e2x * qx + e2y * qy + e2z * qz) * id);
+      out.push(withSign ? [(e2x * qx + e2y * qy + e2z * qz) * id, det > 0 ? -1 : 1] : (e2x * qx + e2y * qy + e2z * qz) * id);
     }
   }
+  const eps = bvh.radius * 1e-7, u = [];
+  if (withSign) { out.sort((a, b) => a[0] - b[0]); for (const h of out) if (!u.length || h[0] - u[u.length - 1][0] > eps || h[1] !== u[u.length - 1][1]) u.push(h); return u; }
   out.sort((a, b) => a - b);
   // cruzamentos repetidos (raio passando numa aresta entre dois triângulos)
-  const eps = bvh.radius * 1e-7, u = [];
   for (const t of out) if (!u.length || t - u[u.length - 1] > eps) u.push(t);
   return u;
 }
@@ -49,7 +50,7 @@ export function surfaceArea(bvh) {
 
 // Remesh com fluxo melhor: alinha a grade aos eixos principais do modelo, gera mais grosso e
 // subdivide (Catmull-Clark) — os polos ficam os mesmos, mas a malha em volta vira grade regular.
-export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align = true, onProgress } = {}) {
+export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align = true, sharp = true, sharpAngle = 40, onProgress } = {}) {
   const t0 = performance.now();
   // eixos principais pelas normais (caixa → eixos da caixa)
   let Rm = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], work = bvh;
@@ -60,11 +61,31 @@ export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align =
     work = new bvh.constructor(U);
   }
   const base = surfaceNets(work, { faces: faces / Math.pow(4, levels), relax: Math.max(4, relax >> 1) });
-  let R = base.mesh;
+  let R = base.mesh, snapped = 0;
+  let crease = new Set(), creaseV = new Set(), corner = new Set(), feat = null;
+  const ek = (a, b) => a < b ? a + ',' + b : b + ',' + a;
+  if (sharp) {
+    // quinas vivas no nível grosso: só a fileira de células que contém a quina gruda nela
+    feat = sharpFeatures(work, sharpAngle);
+    const r = snapFeatures(R, feat, base.h * 0.75, base.h * 1.5);
+    snapped = r.moved; creaseV = r.onFeature; corner = r.corners;
+    for (const [k, e] of R.edges()) {
+      if (!creaseV.has(e.a) && !corner.has(e.a) || !creaseV.has(e.b) && !corner.has(e.b)) continue;
+      const m = mul(add(R.v[e.a], R.v[e.b]), 0.5);
+      if (nearestOnFeature(feat, m, base.h * 0.15)) crease.add(k);
+    }
+  }
+  const fixed = () => new Set([...creaseV, ...corner]);
   for (let l = 0; l < levels; l++) {
-    R = catmullClark(R);
-    snapAll(R, work, base.h);
-    relaxVerts(R, work, R.v.map((_, i) => i), { strength: 0.5, iters: 3, keepBorder: false });
+    const r = catmullClark(R, { crease, corner }); R = r.mesh; crease = r.crease; creaseV = r.creaseV; corner = r.corner;
+    const fx = fixed();
+    R.v.forEach((p, i) => {
+      if (!p) return;
+      if (corner.has(i)) return;
+      if (creaseV.has(i) && feat) { const q = nearestOnFeature(feat, p, base.h); if (q) { R.v[i] = q; const c = work.closest(q); if (c) R.n[i] = c.normal; return; } }
+      const c = work.closest(p, base.h * 4); if (c) { R.v[i] = c.point; R.n[i] = c.normal; }
+    });
+    relaxVerts(R, work, R.v.map((_, i) => i).filter(i => !fx.has(i)), { strength: 0.5, iters: 3, keepBorder: false });
     onProgress?.((l + 1) / levels);
   }
   // volta para os eixos do mundo
@@ -74,7 +95,7 @@ export function remeshQuads(bvh, { faces = 2000, relax = 10, levels = 1, align =
   }
   R.f = R.f.map(f => { const fn = R.faceNormal(f), rn = f.reduce((s, i) => add(s, R.n[i]), [0, 0, 0]); return dot(fn, rn) < 0 ? f.slice().reverse() : f; });
   R._edges = null;
-  return { mesh: R, ms: Math.round(performance.now() - t0), h: base.h, grid: base.grid, axes: Rm };
+  return { mesh: R, ms: Math.round(performance.now() - t0), h: base.h, grid: base.grid, axes: Rm, snapped };
 }
 
 function snapAll(R, bvh, h) { R.v.forEach((p, i) => { if (!p) return; const c = bvh.closest(p, h * 4); if (c) { R.v[i] = c.point; R.n[i] = c.normal; } }); }
@@ -106,33 +127,41 @@ function principalAxes(bvh) {
 }
 
 // Catmull-Clark (quads e triângulos viram quads), com regra de borda
-export function catmullClark(R) {
+export function catmullClark(R, opt = null) {
+  const crease = opt?.crease || new Set(), corner = opt?.corner || new Set();
   const out = new RMesh(), E = R.edges();
   const fp = R.f.map(f => f && R.faceCenter(f));
-  const ep = new Map();
+  const ep = new Map(), nCrease = new Set(), nCreaseV = new Set(), nCorner = new Set();
   for (const [k, e] of E) {
-    const mid = mul(add(R.v[e.a], R.v[e.b]), 0.5);
-    const p = e.faces.length === 2 ? mul(add(add(R.v[e.a], R.v[e.b]), add(fp[e.faces[0]], fp[e.faces[1]])), 0.25) : mid;
-    ep.set(k, out.addVert(p, norm(add(R.n[e.a], R.n[e.b]))));
+    const mid = mul(add(R.v[e.a], R.v[e.b]), 0.5), isC = crease.has(k);
+    const p = !isC && e.faces.length === 2 ? mul(add(add(R.v[e.a], R.v[e.b]), add(fp[e.faces[0]], fp[e.faces[1]])), 0.25) : mid;
+    const id = out.addVert(p, norm(add(R.n[e.a], R.n[e.b]))); ep.set(k, id);
+    if (isC) nCreaseV.add(id);
   }
   const vf = R.v.map(() => []), ve = R.v.map(() => []);
   R.f.forEach((f, fi) => f && f.forEach(i => vf[i].push(fi)));
-  for (const e of E.values()) { ve[e.a].push(e); ve[e.b].push(e); }
+  for (const [k, e] of E) { ve[e.a].push([k, e]); ve[e.b].push([k, e]); }
   const vmap = R.v.map((p, i) => {
     if (!p) return -1;
-    const bnd = ve[i].filter(e => e.faces.length === 1);
-    let q;
-    if (bnd.length >= 2) { const o = bnd.slice(0, 2).map(e => R.v[e.a === i ? e.b : e.a]); q = add(mul(p, 0.75), mul(add(o[0], o[1]), 0.125)); }
+    const ce = ve[i].filter(([k]) => crease.has(k)).map(([, e]) => e);
+    const bnd = ve[i].filter(([, e]) => e.faces.length === 1).map(([, e]) => e);
+    let q, kind = 0;
+    if (corner.has(i) || ce.length >= 3) { q = p; kind = 2; }
+    else if (ce.length === 2) { const o = ce.map(e => R.v[e.a === i ? e.b : e.a]); q = add(mul(p, 0.75), mul(add(o[0], o[1]), 0.125)); kind = 1; }
+    else if (bnd.length >= 2) { const o = bnd.slice(0, 2).map(e => R.v[e.a === i ? e.b : e.a]); q = add(mul(p, 0.75), mul(add(o[0], o[1]), 0.125)); }
     else if (!vf[i].length) q = p;
     else {
       const n = ve[i].length;
       const F = mul(vf[i].reduce((s, fi) => add(s, fp[fi]), [0, 0, 0]), 1 / vf[i].length);
-      const Rr = mul(ve[i].reduce((s, e) => add(s, mul(add(R.v[e.a], R.v[e.b]), 0.5)), [0, 0, 0]), 1 / n);
+      const Rr = mul(ve[i].reduce((s, [, e]) => add(s, mul(add(R.v[e.a], R.v[e.b]), 0.5)), [0, 0, 0]), 1 / n);
       q = mul(add(add(F, mul(Rr, 2)), mul(p, n - 3)), 1 / n);
     }
-    return out.addVert(q, R.n[i]);
+    const id = out.addVert(q, R.n[i]);
+    if (kind === 2) nCorner.add(id); else if (kind === 1) nCreaseV.add(id);
+    return id;
   });
   const ek = (a, b) => a < b ? a + ',' + b : b + ',' + a;
+  for (const k of crease) { const e = E.get(k); if (!e) continue; const m = ep.get(k); nCrease.add(ek(vmap[e.a], m)); nCrease.add(ek(m, vmap[e.b])); }
   R.f.forEach((f, fi) => {
     if (!f) return;
     const c = out.addVert(fp[fi], norm(f.reduce((s, i) => add(s, R.n[i]), [0, 0, 0])));
@@ -141,7 +170,8 @@ export function catmullClark(R) {
       out.f.push([vmap[a], ep.get(ek(a, next)), c, ep.get(ek(prev, a))]);
     }
   });
-  return out;
+  if (!opt) return out;
+  return { mesh: out, crease: nCrease, creaseV: nCreaseV, corner: nCorner };
 }
 
 function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
@@ -163,13 +193,14 @@ function surfaceNets(bvh, { faces = 2000, relax = 10, onProgress } = {}) {
     const d = [0, 0, 0]; d[ax] = 1;
     for (let p = 0; p < N[a1]; p++) for (let q = 0; q < N[a2]; q++) {
       const o = [0, 0, 0]; o[a1] = org[a1] + p * h; o[a2] = org[a2] + q * h; o[ax] = org[ax] - h;
-      const ts = rayAll(bvh, o, d);
+      // número de voltas: entrou (+1) / saiu (−1). Peças que se atravessam somam (união), sem confundir a paridade
+      const ts = rayAll(bvh, o, d, true);
       if (!ts.length) continue;
-      let c = 0;
+      let c = 0, w = 0;
       for (let s = 0; s < N[ax]; s++) {
         const t = h + s * h;
-        while (c < ts.length && ts[c] < t) c++;
-        if (c % 2 === 1 && c < ts.length) {
+        while (c < ts.length && ts[c][0] < t) { w += ts[c][1]; c++; }
+        if (w !== 0 && c < ts.length) {
           const ijk = [0, 0, 0]; ijk[ax] = s; ijk[a1] = p; ijk[a2] = q;
           votes[id3(...ijk)]++;
         }
@@ -236,4 +267,64 @@ export function relaxVerts(R, bvh, ids, { strength = 0.5, iters = 2, keepBorder 
     }
     for (const [i, q] of upd) { const c = bvh.closest(q); if (c) { R.v[i] = c.point; R.n[i] = c.normal; } }
   }
+}
+
+// ---------- quinas vivas ----------
+// arestas da referência com dobra acima do ângulo (e bordas abertas) viram "linhas de quina";
+// os vértices do remesh perto delas grudam nelas, e os cantos (3+ quinas) puxam o vértice mais perto.
+export function sharpFeatures(bvh, angleDeg = 40) {
+  const T = bvh.tri, eps = bvh.radius * 1e-5, key = (i) => Math.round(T[i] / eps) + ',' + Math.round(T[i + 1] / eps) + ',' + Math.round(T[i + 2] / eps);
+  const vid = new Map(), P = [];
+  const id = i => { const k = key(i); let v = vid.get(k); if (v === undefined) { v = P.length; P.push([T[i], T[i + 1], T[i + 2]]); vid.set(k, v); } return v; };
+  const edges = new Map(), cosT = Math.cos(angleDeg * Math.PI / 180);
+  const nT = T.length / 9;
+  for (let t = 0; t < nT; t++) {
+    const v = [id(t * 9), id(t * 9 + 3), id(t * 9 + 6)], n = bvh.normalOf(t);
+    for (let k = 0; k < 3; k++) { const a = v[k], b = v[(k + 1) % 3]; if (a === b) continue; const kk = a < b ? a + '_' + b : b + '_' + a; let e = edges.get(kk); if (!e) edges.set(kk, e = { a, b, n: [] }); e.n.push(n); }
+  }
+  const segs = [], deg = new Map();
+  for (const e of edges.values()) {
+    const sharp = e.n.length === 1 || (e.n.length === 2 && dot(e.n[0], e.n[1]) < cosT);
+    if (!sharp) continue;
+    segs.push([P[e.a], P[e.b]]); deg.set(e.a, (deg.get(e.a) || 0) + 1); deg.set(e.b, (deg.get(e.b) || 0) + 1);
+  }
+  const corners = []; for (const [v, d] of deg) if (d >= 3) corners.push(P[v]);
+  return { segs, corners };
+}
+function featureGrid(feat, cell) {
+  if (feat._grid && feat._cell === cell) return feat._grid;
+  const grid = new Map(), gk = (x, y, z) => x + ',' + y + ',' + z;
+  feat.segs.forEach((s, i) => {
+    const lo = [0, 1, 2].map(k => Math.floor(Math.min(s[0][k], s[1][k]) / cell)), hi = [0, 1, 2].map(k => Math.floor(Math.max(s[0][k], s[1][k]) / cell));
+    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = gk(x, y, z); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); }
+  });
+  feat._grid = grid; feat._cell = cell; return grid;
+}
+export function nearestOnFeature(feat, p, maxD) {
+  if (!feat?.segs.length) return null;
+  const cell = feat._cell || maxD, grid = featureGrid(feat, cell), g = p.map(x => Math.floor(x / cell)), R = Math.max(1, Math.ceil(maxD / cell));
+  let best = null, bd = maxD;
+  for (let x = -R; x <= R; x++) for (let y = -R; y <= R; y++) for (let z = -R; z <= R; z++) for (const si of grid.get((g[0] + x) + ',' + (g[1] + y) + ',' + (g[2] + z)) || []) {
+    const [a, b] = feat.segs[si], d = sub(b, a), l = dot(d, d), t = l ? Math.max(0, Math.min(1, dot(sub(p, a), d) / l)) : 0, q = add(a, mul(d, t)), dd = dist(p, q);
+    if (dd < bd) { bd = dd; best = q; }
+  }
+  return best;
+}
+export function snapFeatures(R, feat, h, hc = h) {
+  const res = { moved: 0, onFeature: new Set(), corners: new Set() };
+  if (!feat.segs.length) return res;
+  featureGrid(feat, h);
+  for (const c of feat.corners) {
+    let bi = -1, bd = hc;
+    R.v.forEach((p, i) => { if (!p || res.corners.has(i)) return; const d = dist(p, c); if (d < bd) { bd = d; bi = i; } });
+    if (bi >= 0) { R.v[bi] = c.slice(); res.corners.add(bi); }
+  }
+  const placed = [];
+  R.v.forEach((p, i) => {
+    if (!p || res.corners.has(i)) return;
+    const q = nearestOnFeature(feat, p, h); if (!q) return;
+    if (placed.some(o => dist(o, q) < h * 0.3) || [...res.corners].some(c => dist(R.v[c], q) < h * 0.3)) return;
+    R.v[i] = q; placed.push(q); res.onFeature.add(i); res.moved++;
+  });
+  return res;
 }

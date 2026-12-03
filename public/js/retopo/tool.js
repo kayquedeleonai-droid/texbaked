@@ -8,7 +8,8 @@
 import * as THREE from 'three';
 import { TriBVH, resample, sub, add, mul, dot, cross, norm, dist, len } from './geo.js';
 import { RMesh, alignRing } from './mesh.js';
-import { remeshQuads, relaxVerts } from './remesh.js';
+import { remeshQuads, relaxVerts, catmullClark } from './remesh.js';
+import { edgeRing, loopPreview, insertLoop, edgeLoop, deleteLoop, slideTargets, borderLoop, bridgeLoops, gridFill, strokesToGrid, bestQuad, edgeOf } from './ops.js';
 
 export class RetopoTool {
   constructor({ view, toast, onChange }) {
@@ -22,6 +23,7 @@ export class RetopoTool {
     this.rings = [];          // [{ ids, closed }]
     this.lastRing = null;     // para refazer o último anel com outra contagem
     this.hoverV = -1; this.hoverE = null;
+    this.marked = []; this.strokes = []; this.cand = null; this.lastEv = null;
 
     this.group = new THREE.Group(); this.group.visible = false; view.scene.add(this.group);
     this.refMat = new THREE.MeshMatcapMaterial({ matcap: makeMatcap(), side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
@@ -32,7 +34,11 @@ export class RetopoTool {
     this.ghost3d = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x2ee6ff, transparent: true, opacity: 0.35 })); this.ghost3d.renderOrder = 3;
     this.pts3d = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 7, sizeAttenuation: false, vertexColors: true, transparent: true, depthTest: true })); this.pts3d.renderOrder = 4;
     this.cursor3d = new THREE.Mesh(new THREE.RingGeometry(0.7, 1, 24), new THREE.MeshBasicMaterial({ color: 0xffe14d, side: THREE.DoubleSide, depthTest: false, transparent: true })); this.cursor3d.renderOrder = 6; this.cursor3d.visible = false;
-    this.group.add(this.faces3d, this.edges3d, this.ghost3d, this.pts3d, this.cursor3d);
+    const lm = (color, op = 1) => new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color, transparent: true, opacity: op, depthTest: false }));
+    this.preview3d = lm(0xffe14d); this.preview3d.renderOrder = 7;
+    this.marked3d = lm(0x2ee6ff); this.marked3d.renderOrder = 6;
+    this.strokes3d = lm(0xffa21f); this.strokes3d.renderOrder = 6;
+    this.group.add(this.faces3d, this.edges3d, this.ghost3d, this.pts3d, this.cursor3d, this.preview3d, this.marked3d, this.strokes3d);
     this.raycaster = new THREE.Raycaster();
 
     // camada 2D por cima do 3D (elipse do anel, círculo do pincel)
@@ -45,6 +51,9 @@ export class RetopoTool {
     c.addEventListener('pointermove', e => this._hover(e));
     c.addEventListener('pointerleave', () => { this.cursor3d.visible = false; this._brush(null); });
     c.addEventListener('wheel', e => this._wheel(e), { capture: true, passive: false });
+    // Shift/Ctrl mudam a prévia sem precisar mexer o mouse
+    const mod = e => { if (this.active && this.lastEv && (e.key === 'Shift' || e.key === 'Control' || e.key === 'Meta')) this._hover(Object.assign({}, this.lastEv, { shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, clientX: this.lastEv.clientX, clientY: this.lastEv.clientY })); };
+    window.addEventListener('keydown', mod); window.addEventListener('keyup', mod);
   }
 
   // ---------- referência ----------
@@ -104,6 +113,10 @@ export class RetopoTool {
     setPos(this.pts3d.geometry, pp); this.pts3d.geometry.setAttribute('color', new THREE.Float32BufferAttribute(pc, 3));
     // muitos pontos (remesh): bolinhas menores para não virar uma nuvem
     const nv = pp.length / 3; this.pts3d.material.size = nv > 2500 ? 0 : nv > 600 ? 4 : 7; this.pts3d.visible = nv <= 2500 || pend.size > 0;
+    // bordas marcadas (B) em azul
+    this.marked = this.marked.filter(L => L.ids.every(i => this.R.alive(i)));
+    const mp = []; for (const L of this.marked) { const n = L.ids.length; for (let k = 0; k < (L.closed ? n : n - 1); k++) mp.push(...off(L.ids[k]), ...off(L.ids[(k + 1) % n])); }
+    setPos(this.marked3d.geometry, mp);
     if (this.refMesh) this.refMesh.visible = true;
     this.faceMat.depthTest = !this.opt.xray; this.edges3d.material.depthTest = !this.opt.xray; this.pts3d.material.depthTest = !this.opt.xray;
     this.onChange?.(this.stats());
@@ -146,12 +159,68 @@ export class RetopoTool {
   }
   _hover(e) {
     if (!this.active || !this.bvh || this._dragging) return;
-    if (this.mode === 'relax') { const [, , x, y] = this._ndc(e); this._brush([x, y]); }
+    this.lastEv = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey };
+    if (this.mode === 'relax' || this.mode === 'move') { const [, , x, y] = this._ndc(e); this._brush([x, y]); }
     const h = this._hit(e);
     this.cursor3d.visible = !!h && this.mode === 'draw';
     if (h) { this.cursor3d.position.set(...add(h.point, mul(h.normal, this.eps * 2))); this.cursor3d.lookAt(...add(h.point, h.normal)); }
-    const v = this.mode === 'draw' ? this._pickVert(e) : -1;
-    if (v !== this.hoverV) { this.hoverV = v; this.refresh(); }
+    const draw = this.mode === 'draw';
+    const v = draw ? this._pickVert(e) : -1;
+    const ed = draw && v < 0 ? this._pickEdge(e) : null;
+    this.hoverV = v; this.hoverE = ed;
+    this.cand = null;
+    const ctrl = e.ctrlKey || e.metaKey;
+    const segs = [];
+    if (draw && e.shiftKey && !ctrl) {
+      // Shift: prévia do quad entre os pontos soltos/de borda em volta do cursor
+      const [, , sx, sy] = this._ndc(e);
+      const q = bestQuad(this.R, this._quadCandidates(sx, sy), [sx, sy], ids => this.R.findFace(ids) >= 0);
+      if (q) { this.cand = { type: 'quad', ids: q }; for (let k = 0; k < 4; k++) segs.push(this.R.v[q[k]], this.R.v[q[(k + 1) % 4]]); }
+    } else if (draw && ctrl && !e.shiftKey && ed) {
+      // Ctrl: prévia do loop novo atravessando o anel de quads
+      const ring = edgeRing(this.R, ed.a, ed.b);
+      if (ring && ring.faces.length) {
+        const t = this._edgeParam(e, ed.a, ed.b), P = loopPreview(this.R, ring, t);
+        this.cand = { type: 'loop', ring, t, ed };
+        const n = P.length; for (let k = 0; k + 1 < n; k++) segs.push(P[k], P[k + 1]); if (ring.closed) segs.push(P[n - 1], P[0]);
+      }
+    } else if (draw && ctrl && e.shiftKey && ed) {
+      // Ctrl+Shift: loop que será apagado
+      const L = edgeLoop(this.R, ed.a, ed.b); this.cand = { type: 'delLoop', loop: L };
+      const n = L.verts.length; for (let k = 0; k + 1 < n; k++) segs.push(this.R.v[L.verts[k]], this.R.v[L.verts[k + 1]]); if (L.closed) segs.push(this.R.v[L.verts[n - 1]], this.R.v[L.verts[0]]);
+      this.preview3d.material.color.set(0xff3b30);
+    } else if (draw && ed) segs.push(this.R.v[ed.a], this.R.v[ed.b]);
+    if (!(draw && ctrl && e.shiftKey)) this.preview3d.material.color.set(0xffe14d);
+    setPos(this.preview3d.geometry, segs.flatMap(p => [...add(p, mul([0, 0, 0], 0))]));
+    this.refresh();
+  }
+  // pontos para o quad do Shift: soltos (sem face) e de borda, perto do cursor
+  _quadCandidates(sx, sy) {
+    const used = new Map(); for (const e of this.R.edges().values()) for (const v of [e.a, e.b]) used.set(v, (used.get(v) || 0) + (e.faces.length === 1 ? 1 : 0) + 0.001);
+    const out = [];
+    this.R.v.forEach((p, i) => {
+      if (!p) return; const u = used.get(i);
+      if (u !== undefined && u < 1) return; // só interno
+      const s = this._screen(p); if (s[2] > 1) return;
+      const d = Math.hypot(s[0] - sx, s[1] - sy); if (d < 260) out.push({ id: i, s, d });
+    });
+    return out.sort((a, b) => a.d - b.d);
+  }
+  _pickEdge(e, px = 8) {
+    const [, , sx, sy] = this._ndc(e), cam = this.view.camera.position.toArray();
+    let best = null, bd = px;
+    for (const ed of this.R.edges().values()) {
+      const a = this._screen(this.R.v[ed.a]), b = this._screen(this.R.v[ed.b]); if (a[2] > 1 || b[2] > 1) continue;
+      const d = segDist(sx, sy, a, b); if (d >= bd) continue;
+      if (!this.opt.xray) { const mid = mul(add(this.R.v[ed.a], this.R.v[ed.b]), 0.5), dir = norm(sub(mid, cam)), h = this.bvh.raycast(cam, dir); if (h && h.t < dist(cam, mid) - this.bvh.radius * 0.01) continue; }
+      bd = d; best = ed;
+    }
+    return best;
+  }
+  _edgeParam(e, a, b) {
+    const [, , sx, sy] = this._ndc(e), A = this._screen(this.R.v[a]), B = this._screen(this.R.v[b]);
+    const dx = B[0] - A[0], dy = B[1] - A[1], l = dx * dx + dy * dy;
+    return Math.max(0.05, Math.min(0.95, l ? ((sx - A[0]) * dx + (sy - A[1]) * dy) / l : 0.5));
   }
   _wheel(e) {
     if (!this.active || !this._ringDrag) return;
@@ -163,20 +232,39 @@ export class RetopoTool {
     if (!this.active || !this.bvh || e.button !== 0 || e.altKey) return;
     if (this.mode === 'ring') return this._ringStart(e);
     if (this.mode === 'relax') return this._relaxStart(e);
-    // desenhar
-    if (e.shiftKey) {
-      const v = this._pickVert(e);
-      e.stopImmediatePropagation(); e.preventDefault();
-      if (v >= 0) { this.push(); this.R.removeVert(v); this.pending = this.pending.filter(x => x !== v); this.hoverV = -1; this.refresh(); return; }
+    if (this.mode === 'move') return this._moveBrushStart(e);
+    if (this.mode === 'stroke') return this._strokeStart(e);
+    this._hover(e);
+    const ctrl = e.ctrlKey || e.metaKey, stop = () => { e.stopImmediatePropagation(); e.preventDefault(); };
+    // Ctrl+Shift: apaga vértice, loop ou face
+    if (ctrl && e.shiftKey) {
+      stop();
+      if (this.hoverV >= 0) { this.push(); this.R.removeVert(this.hoverV); this.pending = this.pending.filter(x => x !== this.hoverV); this.hoverV = -1; this.refresh(); return; }
+      if (this.cand?.type === 'delLoop') { this.push(); deleteLoop(this.R, this.cand.loop); this.toast(`Loop removido (${this.cand.loop.verts.length} vértices).`); this.cand = null; setPos(this.preview3d.geometry, []); this.refresh(); return; }
       const fi = this._pickFace(e); if (fi >= 0) { this.push(); this.R.removeFace(fi); this.refresh(); }
       return;
     }
-    if (e.ctrlKey || e.metaKey) {
-      const ed = this._pickBorder(e);
-      if (ed) { e.stopImmediatePropagation(); e.preventDefault(); return this._extendStart(e, ed); }
+    // Shift: cria o quad da prévia
+    if (e.shiftKey) {
+      stop();
+      if (this.cand?.type === 'quad') { this.push(); this._makeFace(this.cand.ids); this.pending = []; this._hover(e); }
+      else this.toast('Sem quad possível aqui: precisa de 4 pontos (soltos ou de borda) em volta do cursor.');
+      return;
     }
-    const v = this._pickVert(e);
-    if (v >= 0) { e.stopImmediatePropagation(); e.preventDefault(); return this._moveStart(e, v); }
+    // Ctrl: clique insere loop; arrastar uma borda extruda
+    if (ctrl) {
+      const ed = this._pickBorder(e), loop = this.cand?.type === 'loop' ? this.cand : null;
+      if (!ed && !loop) return;
+      stop();
+      const start = [e.clientX, e.clientY]; let began = false;
+      const mv = ev => { if (!began && ed && Math.hypot(ev.clientX - start[0], ev.clientY - start[1]) > 5) { began = true; window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); this._extendStart(e, ed); } };
+      const up = () => { window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); if (!began && loop) { this.push(); insertLoop(this.R, loop.ring, loop.t, this.bvh, (p, n) => this._newVert(p, n)); this.toast(`Loop inserido (${loop.ring.faces.length} quads divididos).`); this.cand = null; setPos(this.preview3d.geometry, []); this.refresh(); } };
+      window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true);
+      return;
+    }
+    if (this.hoverV >= 0) { stop(); return this._moveStart(e, this.hoverV); }
+    // arrastar uma aresta: desliza o loop dela
+    if (this.hoverE) { stop(); return this._slideStart(e, this.hoverE); }
     // clique na superfície (arrastar = girar a câmera, então decide na hora de soltar)
     const start = [e.clientX, e.clientY];
     const up = ev => {
@@ -188,6 +276,72 @@ export class RetopoTool {
       this._addPending(i);
     };
     window.addEventListener('pointerup', up, true);
+  }
+  // desliza o loop da aresta: cada vértice anda pela aresta que atravessa o loop
+  _slideStart(e, ed) {
+    const L = edgeLoop(this.R, ed.a, ed.b), T = slideTargets(this.R, L);
+    const P0 = new Map(L.verts.map(v => [v, this.R.v[v].slice()]));
+    const st = T.get(ed.a); if (!st || (st.a == null && st.b == null)) return this.toast('Não dá para deslizar esta aresta.');
+    const sa = this._screen(this.R.v[ed.a]), side = st.a != null ? this._screen(this.R.v[st.a]) : null, sideB = st.b != null ? this._screen(this.R.v[st.b]) : null;
+    const start = this._ndc(e); let pushed = false;
+    this._drag(ev => {
+      const [, , x, y] = this._ndc(ev);
+      const ref = side || sideB, sign = side ? 1 : -1;
+      const dx = ref[0] - sa[0], dy = ref[1] - sa[1], l2 = dx * dx + dy * dy || 1;
+      let s = ((x - start[2]) * dx + (y - start[3]) * dy) / l2 * sign;
+      s = Math.max(-0.95, Math.min(0.95, s));
+      if (!pushed) { this.push(); pushed = true; }
+      for (const v of L.verts) {
+        const t = T.get(v), tgt = s >= 0 ? t?.a : t?.b; if (tgt == null) continue;
+        const p0 = P0.get(v), q = this.R.v[tgt], x3 = add(p0, mul(sub(q, p0), Math.abs(s))), c = this.bvh.closest(x3);
+        if (c) { this.R.v[v] = c.point; this.R.n[v] = c.normal; }
+      }
+      this.refresh();
+    });
+  }
+  // pincel de mover: puxa os vértices perto do cursor com queda suave
+  _moveBrushStart(e) {
+    e.stopImmediatePropagation(); e.preventDefault();
+    const h0 = this._hit(e); if (!h0) return;
+    const [, , x0, y0] = this._ndc(e), r = this.opt.brushPx;
+    const W = [];
+    this.R.v.forEach((p, i) => { if (!p) return; const s = this._screen(p); const d = Math.hypot(s[0] - x0, s[1] - y0); if (d < r && s[2] <= 1) { const k = 1 - d / r; W.push([i, k * k * (3 - 2 * k), p.slice()]); } });
+    if (!W.length) return;
+    this.push();
+    this._drag(ev => {
+      const [, , x, y] = this._ndc(ev); this._brush([x, y]);
+      const h = this._hit(ev); if (!h) return;
+      const d = sub(h.point, h0.point);
+      for (const [i, w, p0] of W) { const c = this.bvh.closest(add(p0, mul(d, w))); if (c) { this.R.v[i] = c.point; this.R.n[i] = c.normal; } }
+      this.refresh();
+    });
+  }
+  // traços: desenhar linhas na superfície; Enter (ou o botão) transforma em grade de quads
+  _strokeStart(e) {
+    e.stopImmediatePropagation(); e.preventDefault();
+    const pts = []; const add1 = ev => { const h = this._hit(ev); if (h && (!pts.length || dist(pts[pts.length - 1], h.point) > this.bvh.radius * 0.004)) pts.push(h.point); this._drawStrokes(pts); };
+    add1(e);
+    this._drag(add1, () => { if (pts.length >= 2 && dist(pts[0], pts[pts.length - 1]) > this.bvh.radius * 0.02) this.strokes.push({ pts }); this._drawStrokes(); this.onChange?.(this.stats()); });
+  }
+  _drawStrokes(cur = null) {
+    const s = [];
+    for (const st of [...this.strokes, ...(cur ? [{ pts: cur }] : [])]) for (let k = 0; k + 1 < st.pts.length; k++) s.push(...add(st.pts[k], mul([0, 0, 0], 0)), ...st.pts[k + 1]);
+    setPos(this.strokes3d.geometry, s);
+  }
+  strokesToQuads() {
+    if (this.strokes.length < 2) return this.toast('Desenhe pelo menos 2 traços (modo Traços).');
+    this.push();
+    const r = strokesToGrid(this.R, this.strokes, this.bvh, (p, n) => this._weldOrNew(p, n), { segments: Math.max(2, this.opt.ringCount) });
+    if (!r.ok) { this.undo.pop(); return this.toast(r.reason); }
+    this.strokes = []; this._drawStrokes(); this.refresh();
+    this.toast(`${r.quads} quads gerados a partir dos traços.`);
+  }
+  clearStrokes() { this.strokes = []; this._drawStrokes(); this.onChange?.(this.stats()); }
+  // reaproveita vértice que já existe no mesmo lugar (liga a grade nova na malha)
+  _weldOrNew(p, n) {
+    const tol = this.bvh.radius * 0.012; let best = -1, bd = tol;
+    this.R.v.forEach((q, i) => { if (!q) return; const d = dist(p, q); if (d < bd) { bd = d; best = i; } });
+    return best >= 0 ? best : this._newVert(p, n);
   }
   _pickFace(e) {
     const [x, y] = this._ndc(e);
@@ -316,8 +470,9 @@ export class RetopoTool {
     let bridged = false;
     const prev = this.rings[this.rings.length - 1];
     if (this.opt.autoBridge && prev && prev.closed === ring.closed && prev.ids.every(i => this.R.alive(i))) {
-      if (prev.ids.length === ids.length) { this.bridge(prev, ring); bridged = true; }
-      else this.toast(`Loop com ${ids.length} segmentos e anterior com ${prev.ids.length}: bridge não aplicado. Use o mesmo número de segmentos.`);
+      if (prev.ids.length === ids.length) this.bridge(prev, ring);
+      else bridgeLoops(this.R, prev, ring, 0, this.bvh, (p, n) => this._newVert(p, n));
+      bridged = true;
     }
     this.rings.push(ring);
     this.refresh();
@@ -351,11 +506,58 @@ export class RetopoTool {
     // relaxa as fileiras do meio
     if (segs) relaxVerts(this.R, this.bvh, rows.slice(1, -1).flat(), { strength: 0.4, iters: 2 });
   }
+  // B: marca a borda aberta sob o cursor (até 2) para Bridge ou Grid Fill
+  markBorder() {
+    const ev = this.lastEv; if (!ev) return;
+    const ed = this._pickBorder(ev, 14); if (!ed) return this.toast('Passe o mouse sobre uma aresta de borda e pressione B.');
+    const L = borderLoop(this.R, ed.a, ed.b); if (!L) return;
+    const key = L.ids.slice().sort((a, b) => a - b).join(',');
+    const k = this.marked.findIndex(m => m.ids.slice().sort((a, b) => a - b).join(',') === key);
+    if (k >= 0) this.marked.splice(k, 1); else { this.marked.push(L); if (this.marked.length > 2) this.marked.shift(); }
+    this.refresh();
+    this.toast(this.marked.length === 2 ? 'Duas bordas marcadas: Bridge liga as duas.' : `Borda marcada (${L.ids.length} vértices, ${L.closed ? 'fechada' : 'aberta'}). Marque outra para Bridge ou use Grid Fill.`);
+  }
+  bridgeMarked() {
+    if (this.marked.length !== 2) return false;
+    const [A, B] = this.marked; this.push();
+    const r = bridgeLoops(this.R, A, B, A.ids.length === B.ids.length ? this.opt.bridgeSegs : 0, this.bvh, (p, n) => this._newVert(p, n));
+    this.marked = []; this.refresh();
+    this.toast(`Bridge: ${r.quads} quads${r.tris ? ` e ${r.tris} triângulos de transição (contagens diferentes)` : ''}.`);
+    return true;
+  }
+  gridFillMarked() {
+    let L = this.marked[this.marked.length - 1];
+    if (!L && this.lastEv) { const ed = this._pickBorder(this.lastEv, 14); if (ed) L = borderLoop(this.R, ed.a, ed.b); }
+    if (!L) return this.toast('Marque uma borda fechada (B) ou passe o mouse sobre ela e pressione G.');
+    this.push();
+    const r = gridFill(this.R, L, this.bvh, (p, n) => this._newVert(p, n), this.opt.gridSpan || 0);
+    if (!r.ok) { this.undo.pop(); return this.toast(r.reason); }
+    this.marked = this.marked.filter(m => m !== L); this.refresh();
+    this.toast(`Grid Fill: ${r.a} × ${r.b} = ${r.quads} quads.`);
+  }
+  // subdivide (Catmull-Clark) e gruda na superfície
+  subdivide() {
+    if (!this.R.stats().faces) return this.toast('A malha está vazia.');
+    this.push();
+    const S = catmullClark(this.R);
+    S.v.forEach((p, i) => { const c = this.bvh.closest(p); if (c) { S.v[i] = c.point; S.n[i] = c.normal; } });
+    this.R = S; this.rings = []; this.marked = []; this.pending = []; this.lastRing = null;
+    relaxVerts(this.R, this.bvh, this.R.v.map((_, i) => i), { strength: 0.3, iters: 1 });
+    this.refresh(); this.toast(`Subdividido: ${this.R.stats().faces} quads.`);
+  }
+  // projeta todos os vértices de novo na superfície (shrinkwrap)
+  shrinkwrap() {
+    this.push(); let n = 0;
+    this.R.v.forEach((p, i) => { if (!p) return; const c = this.bvh.closest(p); if (c) { this.R.v[i] = c.point; this.R.n[i] = c.normal; n++; } });
+    this.refresh(); this.toast(`${n} vértices projetados na superfície.`);
+  }
   bridgeLast() {
-    if (this.rings.length < 2) return this.toast('Crie dois loops primeiro.');
+    if (this.bridgeMarked()) return;
+    if (this.rings.length < 2) return this.toast('Marque duas bordas (B) ou crie dois loops.');
     const A = this.rings[this.rings.length - 2], B = this.rings[this.rings.length - 1];
-    if (A.ids.length !== B.ids.length) return this.toast(`Número de segmentos diferente (${A.ids.length} e ${B.ids.length}).`);
-    this.push(); this.bridge(A, B); this.lastRing = null; this.refresh();
+    this.push(); this.lastRing = null;
+    if (A.ids.length === B.ids.length) this.bridge(A, B); else { const r = bridgeLoops(this.R, A, B, 0, this.bvh, (p, n) => this._newVert(p, n)); this.toast(`Bridge com contagens diferentes: ${r.quads} quads e ${r.tris} triângulos de transição.`); }
+    this.refresh();
   }
   // tampa a ponta de um anel fechado: quads em leque até um ponto no meio (com contagem par fica tudo quad)
   capLast() {
@@ -390,8 +592,9 @@ export class RetopoTool {
 
   // ---------- pincel de relaxar ----------
   _brush(xy) {
-    if (!xy || this.mode !== 'relax') { if (!this._ringDrag) this.svg.innerHTML = ''; return; }
-    this.svg.innerHTML = `<circle cx="${xy[0]}" cy="${xy[1]}" r="${this.opt.brushPx}" fill="rgba(46,230,255,.08)" stroke="#2ee6ff" stroke-width="1.5"/>`;
+    if (!xy || (this.mode !== 'relax' && this.mode !== 'move')) { if (!this._ringDrag) this.svg.innerHTML = ''; return; }
+    const col = this.mode === 'move' ? '#ffa21f' : '#2ee6ff';
+    this.svg.innerHTML = `<circle cx="${xy[0]}" cy="${xy[1]}" r="${this.opt.brushPx}" fill="none" stroke="${col}" stroke-width="1.5"/><circle cx="${xy[0]}" cy="${xy[1]}" r="2" fill="${col}"/>`;
   }
   _relaxStart(e) {
     e.stopImmediatePropagation(); e.preventDefault();
@@ -411,12 +614,12 @@ export class RetopoTool {
   remesh() {
     if (!this.bvh) return;
     this.push();
-    const r = remeshQuads(this.bvh, { faces: this.opt.remeshFaces, levels: this.opt.levels });
+    const r = remeshQuads(this.bvh, { faces: this.opt.remeshFaces, levels: this.opt.levels, sharp: this.opt.sharp !== false });
     this.R = r.mesh; this.rings = []; this.pending = []; this.lastRing = null;
     if (this.opt.symmetry) this.keepHalf();
     this.refresh();
     const s = this.R.stats();
-    this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'} (${r.ms} ms).`);
+    this.toast(`Remesh: ${s.faces} quads, ${s.poles} polos, ${s.open ? s.open + ' arestas de borda' : 'malha fechada'}${r.snapped ? `, ${r.snapped} vértices nas quinas` : ''} (${r.ms} ms).`);
   }
   // com simetria: fica só com o lado positivo (o outro é espelhado ao usar)
   keepHalf() {
