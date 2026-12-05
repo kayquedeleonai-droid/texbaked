@@ -13,6 +13,7 @@
 // filtro à-trous guiado pela geometria tira o ruído na exibição.
 import * as THREE from 'three';
 import { buildBVH, BVH_GLSL, BVH_GLSL_HIGH } from './bvh.js';
+import { ADJ_GLSL, BUMP_GLSL, makeAdjUniforms, syncAdjUniforms } from './mapadjust.js';
 
 export const MAX_LIGHTS = 6;
 export const QUALITY = {
@@ -67,6 +68,7 @@ vec3 skyL(vec3 d, float rough){
 
 const LIGHTS = `
 uniform vec3 sunDir, sunColor; uniform float sunAngle;
+uniform float sunShadow; uniform vec3 fillCol; uniform float lShadow[${MAX_LIGHTS}];
 uniform int nLights;
 uniform vec4 lPos[${MAX_LIGHTS}], lCol[${MAX_LIGHTS}], lDir[${MAX_LIGHTS}], lU[${MAX_LIGHTS}], lV[${MAX_LIGHTS}];
 float visOf(int i, vec4 a, vec4 b){ return i==0?a.z: i==1?a.w: i==2?b.x: i==3?b.y: i==4?b.z: b.w; }
@@ -87,12 +89,14 @@ vec3 evalLights(vec3 P, vec3 N, vec3 Ng, vec3 V, vec4 visA, vec4 visB, float shi
   {
     float nl = max(dot(N, sunDir), 0.);
     float g = smoothstep(-0.05, 0.12, dot(Ng, sunDir));
-    vec3 c = sunColor * visA.y * g;
+    vec3 c = sunColor * mix(1., visA.y, sunShadow) * g;
     E += c*nl; spec += c*blinn(N, sunDir, V, shin)*specGain;
   }
+  // luz de preenchimento de baixo (sem sombra, sem brilho)
+  E += fillCol * max(dot(N, vec3(0., -1., 0.)), 0.) * smoothstep(-0.05, 0.12, -Ng.y);
   for(int i=0;i<${MAX_LIGHTS};i++){
     if(i >= nLights) break;
-    float vis = visOf(i, visA, visB);
+    float vis = mix(1., visOf(i, visA, visB), lShadow[i]);
     if(vis <= 0.) continue;
     int type = int(lPos[i].w + 0.5);
     if(type < 2){
@@ -368,14 +372,15 @@ void main(){
 }`;
 
 // composição final
-const COMPOSE_FS = HEAD + SH + SKY + LIGHTS + `
+const COMPOSE_FS = HEAD + SH + SKY + LIGHTS + ADJ_GLSL + BUMP_GLSL + `
+uniform sampler2D tHeight; uniform float hasHeight, heightScale;
 in vec3 vPos; in vec3 vN; in vec2 vUv; in vec4 vT;
 uniform sampler2D tBase, tNormal, tRough, tMetal, tAO, tEmis, tSH0, tSH1, tSH2, tVisA, tVisB, tPaint, tHL;
 uniform float hasHL, hlStrength; uniform sampler2D tHiCol; uniform float hasHiCol;
 uniform vec4 chRough, chMetal, chAO;
 uniform float hasNormal, hasEmis, hasPaint;
 uniform float normalY, normalStrength, envSpecAmt;
-uniform float aoTexInd, aoTexDir, specAmt, emisInt, exposure, saturation, contrast, paintAmt;
+uniform float aoTexInd, aoTexDir, specAmt, emisInt, exposure, saturation, contrast, paintAmt, aoStr, aoDirC;
 uniform int tonemap, mode, reflMode;
 uniform vec3 viewDir; uniform float useView, reflAmt, reflContrast, edgeAmt, cavityAmt, curvScale;
 uniform int style; uniform float styleAmt, bands, brush, outline, levels, dither, seed;
@@ -420,10 +425,10 @@ vec3 tone(vec3 x){
 }
 void main(){
   vec2 uv = vUv;
-  vec3 base = texture(tBase, uv).rgb;
+  vec3 base = tbAdjBase(texture(tBase, uv).rgb);
   if(hasHiCol > 0.5){ vec4 hc = texture(tHiCol, uv); base = mix(base, hc.rgb, hc.a); }
-  float rough = clamp(dot(texture(tRough, uv), chRough), 0.02, 1.);
-  float metal = clamp(dot(texture(tMetal, uv), chMetal), 0., 1.);
+  float rough = tbAdjRough(dot(texture(tRough, uv), chRough));
+  float metal = tbAdjMetal(dot(texture(tMetal, uv), chMetal));
   float aoT = clamp(dot(texture(tAO, uv), chAO), 0., 1.);
   vec3 Ng = normalize(vN);
   vec3 T = vT.xyz - Ng*dot(Ng, vT.xyz);
@@ -441,6 +446,7 @@ void main(){
     nt = normalize(vec3(ntHL.xy + nt.xy, ntHL.z*nt.z));   // junta high + Painter (whiteout)
   }
   vec3 N = normalize(T*nt.x + B*nt.y + Ng*nt.z);
+  if(hasHeight > 0.5) N = tbBump(tHeight, uv, heightScale, vPos, N);
 
   vec4 visA = texture(tVisA, uv), visB = texture(tVisB, uv);
   float ao = clamp(visA.x, 0., 1.);
@@ -475,7 +481,9 @@ void main(){
   env = pow(max(env, 0.), vec3(reflContrast)) ;
   float specOcc = clamp(pow(ao*aoInd, 1.5) , 0., 1.);
   vec3 envSpec = Fr * env * specOcc * reflAmt * mix(0.6, 1.0, 1.-rough);
-  vec3 light = Eind*aoInd + Edir*aoDir;
+  // força do AO calculado: >1 escurece mais as frestas, <1 clareia (0 = sem oclusão na luz do céu); pode pegar a luz direta
+  float aoK = pow(max(ao, 0.03), aoStr - 1.);
+  vec3 light = Eind*aoInd*aoK + Edir*aoDir*mix(1., pow(ao, max(aoStr, 0.)), aoDirC);
   vec3 specT = (envSpec + F0*Sdir*aoDir)*specAmt;
   // ---- estilos ----
   if(style > 0){
@@ -543,6 +551,7 @@ export class Baker {
     gl.getExtension('EXT_float_blend');
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.accType = THREE.HalfFloatType;
+    this.adjU = makeAdjUniforms(); // ajustes por mapa (mesmos da prévia PBR)
     this.posType = this.floatOK ? THREE.FloatType : THREE.HalfFloatType;
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); this.quad.frustumCulled = false;
@@ -564,6 +573,7 @@ export class Baker {
       skyMode: { value: 0 }, skyColor: { value: new THREE.Color() }, groundColor: { value: new THREE.Color() }, up: { value: new THREE.Vector3(0, 1, 0) }, skyInt: { value: 1 },
       tHdr: { value: blackHdr }, hdrRot: { value: 0 }, hdrInt: { value: 1 }, hdrLods: { value: 6 },
       sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunColor: { value: new THREE.Color() }, sunAngle: { value: 0.05 }, sunOn: { value: 0 },
+      sunShadow: { value: 1 }, fillCol: { value: new THREE.Color(0, 0, 0) }, lShadow: { value: new Array(MAX_LIGHTS).fill(1) },
       nLights: { value: 0 }, lPos: { value: v4s() }, lCol: { value: v4s() }, lDir: { value: v4s() }, lU: { value: v4s() }, lV: { value: v4s() },
       tNodes: { value: null }, tTris: { value: null }, tNodesH: { value: null }, tTrisH: { value: null }, hlOn: { value: 0 }, hlCage: { value: 0.01 }, hlReach: { value: 0.02 }, sceneR: { value: 1 }, aoDist: { value: 1e30 },
     };
@@ -589,11 +599,13 @@ export class Baker {
       tMask: { value: null }, texel: { value: new THREE.Vector2() }, radius: { value: 6 } });
     this.atrous = { 1: mkAtrous(1), 2: mkAtrous(2), 3: mkAtrous(3) };
     this.dilate = { 1: mkDilate(1), 2: mkDilate(2), 3: mkDilate(3) };
+    this.aoCopyMat = raw(QUAD_VS, HEAD + `\nin vec2 vUv; uniform sampler2D t0; layout(location=0) out vec4 o0;\nvoid main(){ float a = clamp(texture(t0, vUv).x, 0., 1.); o0 = vec4(a, a, a, 1.); }`, { t0: { value: null } });
+    this.aoOut = [];
     this.dilate1Mat = raw(QUAD_VS, DILATE1_FS, { t0: { value: null }, texel: { value: new THREE.Vector2() }, first: { value: 0 } });
     this.encodeMat = raw(QUAD_VS, ENCODE_FS, { t0: { value: null }, fill: { value: new THREE.Color() } });
     this.composeMat = raw(UV_VS, COMPOSE_FS, { ...S,
       tBase: { value: null }, tNormal: { value: null }, tRough: { value: null }, tMetal: { value: null }, tAO: { value: null }, tEmis: { value: null },
-      tSH0: { value: null }, tSH1: { value: null }, tSH2: { value: null }, tVisA: { value: null }, tVisB: { value: null }, tPaint: { value: null }, tHL: { value: null }, hasHL: { value: 0 }, hlStrength: { value: 1 }, tHiCol: { value: null }, hasHiCol: { value: 0 },
+      tSH0: { value: null }, tSH1: { value: null }, tSH2: { value: null }, tVisA: { value: null }, tVisB: { value: null }, tPaint: { value: null }, tHL: { value: null }, hasHL: { value: 0 }, hlStrength: { value: 1 }, tHiCol: { value: null }, hasHiCol: { value: 0 }, tHeight: { value: null }, hasHeight: { value: 0 }, heightScale: { value: 0 }, aoStr: { value: 1 }, aoDirC: { value: 0 }, ...this.adjU,
       chRough: { value: new THREE.Vector4() }, chMetal: { value: new THREE.Vector4() }, chAO: { value: new THREE.Vector4(1, 0, 0, 0) },
       hasNormal: { value: 0 }, hasEmis: { value: 0 }, hasPaint: { value: 0 }, style: { value: 0 }, styleAmt: { value: 1 }, bands: { value: 3 }, brush: { value: 0.5 }, outline: { value: 0.5 }, levels: { value: 255 }, dither: { value: 1 }, seed: { value: 3.7 }, shadowTint: { value: new THREE.Color() }, lightTint: { value: new THREE.Color() }, reflMode: { value: 1 }, viewDir: { value: new THREE.Vector3(0, 0.4, 1).normalize() }, useView: { value: 1 }, reflAmt: { value: 1 }, reflContrast: { value: 1 }, edgeAmt: { value: 0.5 }, cavityAmt: { value: 0.4 }, curvScale: { value: 1 }, normalY: { value: 1 }, normalStrength: { value: 1 }, envSpecAmt: { value: 1 },
       aoTexInd: { value: 1 }, aoTexDir: { value: 0.5 }, specAmt: { value: 1 }, emisInt: { value: 1 }, paintAmt: { value: 1 },
@@ -625,6 +637,7 @@ export class Baker {
     for (const o of this.outputs) o?.rt?.dispose();
     this.outputs = model.sets.map(() => null);
     for (const p of this.paint) p?.dispose();
+    for (const a of this.aoOut || []) a?.dispose(); this.aoOut = [];
     this.paint = model.sets.map(() => null);
     this.freeAll();
     this.lightRes = 0;
@@ -705,6 +718,9 @@ export class Baker {
     U.sunColor.value.set(S.sun.color).convertSRGBToLinear().multiplyScalar(S.sun.enabled ? S.sun.intensity : 0);
     U.sunAngle.value = THREE.MathUtils.degToRad(Math.max(0.05, S.sun.softness));
     U.sunOn.value = S.sun.enabled ? 1 : 0;
+    U.sunShadow.value = S.sun.castShadow === false ? 0 : 1;
+    const F = S.fill || {};
+    U.fillCol.value.set(F.color || '#ffffff').convertSRGBToLinear().multiplyScalar(F.enabled ? (F.intensity ?? 0.6) : 0);
     U.aoDist.value = S.sky.aoDistance > 0 ? S.sky.aoDistance * radius : 1e30;
     const lights = (S.lights || []).filter(l => l.enabled).slice(0, MAX_LIGHTS);
     U.nLights.value = lights.length;
@@ -714,6 +730,7 @@ export class Baker {
       const dir = lightDir(l);
       const col = new THREE.Color(l.color).convertSRGBToLinear().multiplyScalar(l.intensity);
       U.lPos.value[i].set(pos.x, pos.y, pos.z, type);
+      U.lShadow.value[i] = l.castShadow === false ? 0 : 1;
       if (type === 2) {
         const { u, v } = rectAxes(l, radius);
         U.lCol.value[i].set(col.r, col.g, col.b, l.twoSided ? 1 : 0);
@@ -872,6 +889,14 @@ export class Baker {
         d2.uniforms.t0.value = visT[0]; d2.uniforms.t1.value = visT[1];
         d2.uniforms.tMask.value = g.textures[0]; d2.uniforms.texel.value.set(1 / res, 1 / res); d2.uniforms.radius.value = lpad;
         this.quadPass(mB, d2);
+        // AO calculado guardado à parte (vai para a prévia PBR). Só com a 1ª passada completa: antes disso as
+        // linhas ainda não traçadas são pretas; entre um bake e outro fica o último AO completo
+        if (this.n >= 1) {
+          let ao = this.aoOut[k];
+          if (!ao || ao.width !== res) { ao?.dispose(); ao = this.aoOut[k] = new THREE.WebGLRenderTarget(res, res, { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }); ao.texture.generateMipmaps = false; }
+          this.aoCopyMat.uniforms.t0.value = mB.textures[0];
+          this.quadPass(ao, this.aoCopyMat);
+        }
 
         // normal do high (uma vez por resolução)
         if (this.hlUse) {
@@ -924,6 +949,28 @@ export class Baker {
     });
   }
 
+  // saída a partir de uma imagem pronta (bake "igual à prévia PBR"): mesma borda (padding) e mesmo formato do bake normal
+  outputFrom(k, outRes, renderInto) {
+    return this.withState(() => {
+      const src = this.rt('pbrUV', outRes, outRes, { depthBuffer: true });
+      renderInto(src);
+      const pad = Math.max(1, Math.round((this.S?.output?.padding | 0 || 8) * outRes / 1024));
+      const padded = this.dilateFinal(src, pad);
+      let out = this.outputs[k];
+      if (!out || out.rt.width !== outRes) {
+        out?.rt.dispose();
+        const rt = new THREE.WebGLRenderTarget(outRes, outRes, { depthBuffer: false, colorSpace: THREE.SRGBColorSpace,
+          minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, anisotropy: 8 });
+        out = this.outputs[k] = { rt, w: outRes, h: outRes };
+      }
+      this.encodeMat.uniforms.t0.value = padded.texture;
+      this.encodeMat.uniforms.fill.value.set('#000000');
+      this.quadPass(out.rt, this.encodeMat);
+      out.version = (out.version || 0) + 1;
+      return out;
+    });
+  }
+
   dilateFinal(src, iterations) {
     const w = src.width, h = src.height;
     const A = this.rt('padA', w, h, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }), B = this.rt('padB', w, h, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
@@ -947,6 +994,10 @@ export class Baker {
     U.chMetal.value.set(...(tex.metal ? [1, 0, 0, 0] : orm ? [0, 0, 1, 0] : [1, 0, 0, 0]));
     U.tAO.value = tex.ao || orm || N.white; U.chAO.value.set(1, 0, 0, 0);
     U.tEmis.value = tex.emissive || N.black; U.hasEmis.value = tex.emissive ? 1 : 0;
+    syncAdjUniforms(this.adjU, S.maps);
+    U.aoStr.value = S.ao?.enabled === false ? 0 : (S.ao?.strength ?? 1); U.aoDirC.value = S.ao?.direct ?? 0;
+    U.tHeight.value = tex.height || N.black; U.hasHeight.value = tex.height ? 1 : 0;
+    U.heightScale.value = (S.maps?.height?.strength ?? 0.5) * (this.model?.bounds?.radius || 1) * 0.02;
     U.tSH0.value = sh.textures[0]; U.tSH1.value = sh.textures[1]; U.tSH2.value = sh.textures[2];
     U.tVisA.value = vis.textures[0]; U.tVisB.value = vis.textures[1];
     U.hasHL.value = this.hlUse && this.hln[k] ? 1 : 0;

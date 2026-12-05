@@ -212,6 +212,7 @@ export const CHANNELS = [
   { key: 'metal', label: 'Metal', full: 'Metallic' },
   { key: 'ao', label: 'AO', full: 'Ambient Occlusion' },
   { key: 'emissive', label: 'Emiss.', full: 'Emissive' },
+  { key: 'height', label: 'Height', full: 'Height' },
 ];
 
 const PATTERNS = [
@@ -234,8 +235,8 @@ export function classifyTexture(fileName) {
     const m = low.match(re);
     if (m) {
       let prefix = base.slice(0, base.length - m[0].length).replace(/[\s._-]+$/, '');
-      const dx = /direct_?x|_dx$/.test(m[0]);
-      return { channel, prefix, directx: dx };
+      const dx = /direct_?x|_dx$/.test(m[0]), gl = /open_?gl|_gl$/.test(m[0]);
+      return { channel, prefix, directx: dx, opengl: gl };
     }
   }
   return { channel: null, prefix: base };

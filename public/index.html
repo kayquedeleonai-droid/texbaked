@@ -85,6 +85,15 @@
     <section class="sec">
       <h2><span class="num">03</span> Material</h2>
       <div id="ctlMaterial"></div>
+      <h3 class="mapsub">Ajustes por mapa</h3>
+      <p class="tip">Mexe em cada mapa que você forneceu antes de assar. Vale para a prévia PBR e para o bake (os dois leem os mapas do mesmo jeito).</p>
+      <div id="ctlMapView"></div>
+      <div class="mapgrp"><h4>Base Color <span class="mapst" data-map="base"></span></h4><div id="ctlMapBase"></div></div>
+      <div class="mapgrp"><h4>Metal <span class="mapst" data-map="metal"></span></h4><div id="ctlMapMetal"></div></div>
+      <div class="mapgrp"><h4>Roughness <span class="mapst" data-map="rough"></span></h4><div id="ctlMapRough"></div></div>
+      <div class="mapgrp"><h4>Normal <span class="mapst" data-map="normal"></span></h4><div id="ctlMapNormal"></div></div>
+      <div class="mapgrp"><h4>Height <span class="mapst" data-map="height"></span></h4><div id="ctlMapHeight"></div></div>
+      <div class="mapgrp"><h4>AO <span class="mapst" data-map="ao"></span></h4><div id="ctlMapAO"></div></div>
     </section>
 
     <section class="sec">
@@ -172,6 +181,10 @@
           <div id="ctlHdriSl"></div>
         </div>
         <div id="ctlAO"></div>
+      </div>
+      <div class="sub">
+        <div class="subh"><label class="sw"><input type="checkbox" data-path="fill.enabled"><i></i></label><b>Luz de baixo</b><small>preenchimento sem sombra</small></div>
+        <div id="ctlFill"></div>
       </div>
       <div class="sub">
         <div class="subh"><label class="sw"><input type="checkbox" data-path="gi.enabled"><i></i></label><b>Iluminação global</b><small>luz indireta entre superfícies</small></div>

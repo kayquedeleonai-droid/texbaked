@@ -12,6 +12,34 @@ Roda no navegador, na GPU (WebGL 2). Não precisa de servidor: é um site estát
 - **Pincel de luz** (clarear/escurecer pintando no 3D), **Comparar** (cortina PBR × resultado), **cenas de luz** salvas.
 - **Projetos .texbaked** (zip com modelo, texturas, luz, pintura, histórico de versões e desfazer), **salvamento automático** no navegador e "Continuar de onde parou"; Ctrl+S, Ctrl+O, Ctrl+Z/Ctrl+Y.
 
+## Bake igual à prévia PBR + ajustes por mapa (05/12/2026)
+
+**Motor "Igual à prévia PBR"** (em Saída → Motor)
+- Desenha a aba PBR direto na UV, com o mesmo material, as mesmas luzes, sombras e ambiente e o mesmo ACES.
+- Brilho e reflexo: "Câmera atual" (idêntico desta câmera) ou "De frente".
+- Diferença medida contra a prévia: 0,2–2/255 em média.
+- UV espelhada ou sobreposta só bate de um lado.
+
+**Ajustes por mapa**
+- Base Color: brilho, contraste, saturação, matiz, tingir.
+- Metal e Roughness: intensidade e deslocar. Roughness também inverte (gloss).
+- Normal: força e convenção.
+- Height: relevo somado ao normal map. Height map agora é lido.
+- AO: na luz ambiente e na luz direta.
+- "Ver só" mostra um canal sozinho em cinza.
+- Prévia PBR e bake por ray tracing usam o mesmo código.
+
+**AO calculado (ray tracing):** força e "na luz direta". Também entra na prévia PBR e no bake PBR.
+
+**Luzes**
+- Luz de baixo (preenchimento sem sombra).
+- "Projeta sombra" no sol e em cada luz.
+
+**Correções**
+- Metal escuro na prévia PBR: o ambiente agora tem força total, com degradê e caixas de estúdio.
+- Luzes sem uso ocupavam unidades de textura: com o AO map isso zerava a luz ambiente.
+- Convenção do normal map decidida a cada importação: nome do arquivo > detector > OpenGL.
+
 ## Remesh guiado pela forma (03/12/2026)
 Novo método do Auto Remesh, no espírito do Instant Meshes. Fica ao lado do método em grade, que continua melhor para objetos duros.
 - **Domínio:** pele de fora da referência, sem membrana entre peças próximas (coxas, dedos).

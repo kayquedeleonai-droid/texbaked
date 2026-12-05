@@ -338,3 +338,10 @@ button.mini{background:var(--deep);border:1px solid var(--grime2);border-radius:
 button.mini:hover{border-color:var(--forge)}
 #modelInfo .ok{display:block;margin-top:4px;font-size:12.5px}
 #rtMode button{white-space:nowrap;font-size:12.5px;padding-left:2px;padding-right:2px}
+
+/* ajustes por mapa */
+.mapsub { margin: 14px 0 4px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; opacity: .85; }
+.mapgrp { border-left: 2px solid #2a2a2a; padding-left: 8px; margin: 8px 0 10px; }
+.mapgrp h4 { margin: 4px 0 4px; font-size: 12px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+.mapst { font-weight: 400; font-size: 11px; opacity: .7; }
+.mapst.on { color: #46e08a; opacity: 1; }

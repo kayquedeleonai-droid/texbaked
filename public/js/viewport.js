@@ -5,6 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { sunVector, lightDir, rectAxes, MAX_LIGHTS } from './baker.js';
+import { makeAdjUniforms, syncAdjUniforms, patchStandard } from './mapadjust.js';
 
 RectAreaLightUniformsLib.init();
 
@@ -24,6 +25,9 @@ export class Viewport {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
 
+    this.adjU = makeAdjUniforms(); // ajustes por mapa (compartilhados por todos os materiais PBR)
+    this.aoU = { amt: { value: 1 }, pow: { value: 1 }, dir: { value: 0 } }; // AO calculado (ray tracing) na prévia PBR
+    this.calcAO = [];
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.roomEnv = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.envTex = this.roomEnv;
@@ -36,11 +40,13 @@ export class Viewport {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
-    this.scene.add(this.hemi, this.sun, this.sun.target);
+    // luz de preenchimento de baixo (sem sombra): clareia a parte de baixo dos objetos
+    this.fill = new THREE.DirectionalLight(0xffffff, 0);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.fill, this.fill.target);
     this.pLights = [];
     for (let i = 0; i < MAX_LIGHTS; i++) {
-      const p = new THREE.PointLight(0xffffff, 0, 0, 1.2); p.castShadow = i < 2; p.shadow.mapSize.set(512, 512); p.shadow.bias = -0.002;
-      const s = new THREE.SpotLight(0xffffff, 0, 0, 0.6, 0.3, 1.2); s.castShadow = i < 2; s.shadow.mapSize.set(1024, 1024); s.shadow.bias = -0.0005;
+      const p = new THREE.PointLight(0xffffff, 0, 0, 1.2); p.castShadow = i < 4; p.shadow.mapSize.set(512, 512); p.shadow.bias = -0.002;
+      const s = new THREE.SpotLight(0xffffff, 0, 0, 0.6, 0.3, 1.2); s.castShadow = i < 4; s.shadow.mapSize.set(1024, 1024); s.shadow.bias = -0.0005;
       const r = new THREE.RectAreaLight(0xffffff, 0, 1, 1);
       this.scene.add(p, s, s.target, r);
       this.pLights.push({ p, s, r });
@@ -127,13 +133,17 @@ export class Viewport {
 
   setModel(model, textures) {
     for (const m of this.meshes) this.modelGroup.remove(m);
-    [...this.bakedMats, ...this.pbrMats].forEach(m => m.dispose());
-    this.meshes = []; this.bakedMats = []; this.pbrMats = [];
+    [...this.bakedMats, ...this.pbrMats, ...(this._uvMats || [])].forEach(m => m?.dispose());
+    this.meshes = []; this.bakedMats = []; this.pbrMats = []; this._uvMats = [];
     this.model = model; this.bounds = model.bounds;
     const { center, radius, box } = model.bounds;
     model.sets.forEach((s, i) => {
       const b = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
       const p = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+      p.userData.tbH = { tbHeight: { value: null }, tbHeightScale: { value: 0 } };
+      p.userData.tbA = { tbAO: { value: null }, tbAOAmt: this.aoU.amt, tbAOPow: this.aoU.pow, tbAODir: this.aoU.dir };
+      p.onBeforeCompile = sh => patchStandard(sh, this.adjU, p.userData.tbH.tbHeight.value ? p.userData.tbH : null, p.userData.tbA.tbAO.value ? p.userData.tbA : null);
+      p.customProgramCacheKey = () => 'tbAdj' + (p.userData.tbH.tbHeight.value ? 'H' : '') + (p.userData.tbA.tbAO.value ? 'A' : '');
       const mesh = new THREE.Mesh(s.geometry, b);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.userData.set = i;
@@ -163,6 +173,14 @@ export class Viewport {
   }
 
   setTextures(textures) { this.textures = textures; this.refreshMaterials(); }
+  // AO calculado pelo ray tracing (um mapa por conjunto, no espaço da UV) entrando na prévia PBR
+  setCalcAO(texs, A = {}) {
+    this.aoU.amt.value = A.enabled === false ? 0 : 1; this.aoU.pow.value = A.strength ?? 1; this.aoU.dir.value = A.direct ?? 0;
+    const on = A.pbr !== false;
+    this.pbrMats.forEach((m, i) => { const t = on ? (texs?.[i] || null) : null; if ((m.userData.tbA.tbAO.value ? 1 : 0) !== (t ? 1 : 0)) m.needsUpdate = true; m.userData.tbA.tbAO.value = t; });
+  }
+  setChannel(ch) { this.adjU.tbShow.value = { base: 1, rough: 2, metal: 3, normal: 4, ao: 5, height: 6 }[ch] || 0; }
+  setMapAdjust(M) { syncAdjUniforms(this.adjU, M); this.heightStrength = M?.height?.strength ?? 0.5; this.pbrMats.forEach(m => { if (m.userData.tbH) m.userData.tbH.tbHeightScale.value = this.heightStrength * (this.bounds?.radius || 1) * 0.02; }); }
   setOutputs(outputs) { this.outputs = outputs; this.refreshMaterials(); }
   hasOutputs() { return !!(this.outputs && this.outputs.some(Boolean)); }
 
@@ -183,7 +201,10 @@ export class Viewport {
       m.metalnessMap = tex.metal || tex.orm || null; m.metalness = (tex.metal || tex.orm) ? 1 : 0;
       m.aoMap = tex.ao || tex.orm || null;
       m.emissiveMap = tex.emissive || null; m.emissive.set(tex.emissive ? 0xffffff : 0x000000);
-      m.envMap = this.envTex;
+      m.aoMapIntensity = this.aoStrength ?? 1;
+      m.userData.tbH.tbHeight.value = tex.height || null;
+      m.userData.tbH.tbHeightScale.value = (this.heightStrength ?? 0.5) * (this.bounds?.radius || 1) * 0.02;
+      m.envMap = this._curEnv || this.envTex;
       m.needsUpdate = true;
     });
     this._updateFlatTex();
@@ -193,6 +214,40 @@ export class Viewport {
     this.mode = mode;
     if (mode === 'flat' && this.tc.object) this.tc.detach();
     this.refreshMaterials();
+  }
+
+  // Ambiente da prévia PBR no modo degradê: céu e chão do degradê + caixas de luz de estúdio (como o HDRI padrão do
+  // Painter). O metal não tem cor difusa: só aparece pelo reflexo do ambiente, então o ambiente precisa ter força
+  // total e pontos claros; antes era a sala neutra a 25% e o metal saía quase preto.
+  _skyEnv(S) {
+    const studio = (S.metal?.env ?? 'studio') === 'studio';
+    const key = [S.sky.skyColor, S.sky.groundColor, studio].join('|');
+    if (this._skyEnvKey === key && this.skyEnvTex) return this.skyEnvTex;
+    this._skyEnvKey = key;
+    const sc = new THREE.Scene();
+    const top = new THREE.Color(S.sky.skyColor).convertSRGBToLinear(), bot = new THREE.Color(S.sky.groundColor).convertSRGBToLinear();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(50, 48, 24), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false,
+      uniforms: { top: { value: top }, bot: { value: bot }, studio: { value: studio ? 1 : 0 } },
+      vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `varying vec3 vD; uniform vec3 top, bot; uniform float studio;
+        void main(){
+          vec3 d = normalize(vD); float y = d.y;
+          vec3 c = mix(bot * 0.9, top, smoothstep(-0.12, 0.2, y));
+          if (studio > 0.5) {
+            c += vec3(0.9, 0.95, 1.0) * 5.0 * smoothstep(0.6, 0.8, y);                       // caixa de luz de cima
+            float a = atan(d.z, d.x);
+            float side = smoothstep(0.32, 0.12, abs(sin(a))) * smoothstep(-0.05, 0.15, y) * smoothstep(0.7, 0.45, y);
+            c += vec3(1.0, 0.97, 0.92) * 6.0 * side;                                           // duas caixas laterais
+            c += vec3(1.0) * 1.2 * smoothstep(0.06, 0.0, abs(y - 0.02));                       // brilho do horizonte
+          }
+          gl_FragColor = vec4(c, 1.0);
+        }` }));
+    sc.add(dome);
+    const rt = this.pmrem.fromScene(sc, 0);
+    this.skyEnvTex?.dispose(); this.skyEnvTex = rt.texture;
+    dome.geometry.dispose(); dome.material.dispose();
+    return this.skyEnvTex;
   }
 
   setHDR(tex, { background = false, rotation = 0 } = {}) {
@@ -217,10 +272,18 @@ export class Viewport {
     const L = sunVector(S.sun);
     const hdri = S.sky.mode === 'hdri' && this._hdrSrc;
     this.hemi.color.set(S.sky.skyColor); this.hemi.groundColor.set(S.sky.groundColor);
-    this.hemi.intensity = S.sky.enabled && !hdri ? S.sky.intensity * 1.1 : 0;
-    this.pbrMats.forEach(m => { m.envMapIntensity = hdri ? (S.sky.enabled ? S.sky.hdriIntensity : 0) : 0.25; m.envMapRotation.set(0, this.envRot || 0, 0); });
+    // degradê: a luz do céu vem toda do ambiente (difusa e reflexo), como no Painter; a força casa com a antiga
+    // luz hemisférica (I·1.1/π no difuso)
+    this.hemi.intensity = 0;
+    const env = hdri ? this.envTex : this._skyEnv(S); this._curEnv = env;
+    const envInt = hdri ? (S.sky.enabled ? S.sky.hdriIntensity : 0) : (S.sky.enabled ? S.sky.intensity * 1.1 / Math.PI : 0);
+    this.pbrMats.forEach(m => { if (m.envMap !== env) { m.envMap = env; m.needsUpdate = true; } m.envMapIntensity = envInt; m.envMapRotation.set(0, hdri ? (this.envRot || 0) : 0, 0); });
     this.sun.color.set(S.sun.color);
     this.sun.intensity = S.sun.enabled ? S.sun.intensity : 0;
+    this.sun.castShadow = S.sun.castShadow !== false;
+    const F = S.fill || {};
+    this.fill.color.set(F.color || '#ffffff'); this.fill.intensity = F.enabled ? (F.intensity ?? 0.6) : 0;
+    this.fill.position.copy(center).add(new THREE.Vector3(0, -radius * 2.5, 0)); this.fill.target.position.copy(center);
     this.sun.position.copy(center).addScaledVector(L, radius * 2.5);
     this.sun.target.position.copy(center);
     this.sunGroup.visible = S.sun.enabled;
@@ -230,6 +293,17 @@ export class Viewport {
     this.sunLine.computeLineDistances();
     this.sunLine.material.dashSize = radius * 0.05; this.sunLine.material.gapSize = radius * 0.035;
     const lights = S.lights || [];
+    // só fica ligada (visível para o three) a luz em uso; cada luz com sombra gasta uma unidade de textura e,
+    // passando do limite da placa (16), um mapa do material (o AO, por exemplo) passava a ler errado
+    let shadows = this.sun.castShadow && S.sun.enabled ? 1 : 0;
+    for (let i = 0; i < MAX_LIGHTS; i++) {
+      const l = lights[i], pl = this.pLights[i];
+      pl.use = { p: false, s: false, r: false };
+      if (!l || !l.enabled) continue;
+      const t = l.type === 'spot' ? 's' : l.type === 'rect' ? 'r' : 'p';
+      pl.use[t] = true;
+      if (t !== 'r') { const cs = l.castShadow !== false && shadows < 5; pl[t].castShadow = cs; if (cs) shadows++; }
+    }
     for (let i = 0; i < MAX_LIGHTS; i++) {
       const l = lights[i], g = this.lightGiz[i], pl = this.pLights[i];
       pl.p.intensity = pl.s.intensity = pl.r.intensity = 0;
@@ -385,11 +459,92 @@ export class Viewport {
     this.uvLines.geometry.setAttribute('position', new THREE.BufferAttribute(pts, 3));
   }
 
+  // ---------- bake "igual à prévia PBR" ----------
+  // Renderiza o mesmo material PBR, as mesmas luzes, sombras, ambiente e o mesmo tone mapping ACES da aba PBR, só
+  // que no espaço da UV: cada texel recebe exatamente a cor que a prévia mostra naquele ponto. O que depende do olhar
+  // (brilho, reflexo, Fresnel) usa a câmera atual onde a superfície está virada para ela, e "de frente" onde não está
+  // (viewMode 'front' usa "de frente" em tudo). Saída: linear (já com ACES), alfa 1 onde há UV.
+  renderPBRToUV(k, target, { viewMode = 'camera' } = {}) {
+    const R = this.R, mesh = this.meshes[k]; if (!mesh) return false;
+    const src = this.pbrMats[k];
+    const front = viewMode === 'front' ? 1 : 0, expo = R.toneMappingExposure ?? 1;
+    // material do bake guardado por peça (recriar a cada bake recompila o shader: lento demais no bake ao vivo)
+    this._uvMats = this._uvMats || [];
+    let mat = this._uvMats[k];
+    // clone()/copy() copiam userData via JSON (com textura dentro vira imagem serializada): tira antes
+    const ud = src.userData; src.userData = {};
+    if (!mat) {
+      mat = this._uvMats[k] = src.clone();
+      mat._tb = { front: { value: 0 }, expo: { value: 1 } };
+      mat.customProgramCacheKey = () => 'tbPbrUV' + (src.userData.tbH?.tbHeight.value ? 'H' : '') + (src.userData.tbA?.tbAO.value ? 'A' : '');
+      mat.onBeforeCompile = sh => {
+        patchStandard(sh, this.adjU, src.userData.tbH?.tbHeight.value ? src.userData.tbH : null, src.userData.tbA?.tbAO.value ? src.userData.tbA : null);
+        sh.uniforms.tbFront = mat._tb.front; sh.uniforms.tbExpo = mat._tb.expo;
+        sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  gl_Position = vec4( uv * 2.0 - 1.0, 0.0, 1.0 );');
+        const begin = THREE.ShaderChunk.lights_fragment_begin.replace(
+          'geometryViewDir = ( isOrthographic ) ? vec3( 0, 0, 1 ) : normalize( vViewPosition );',
+          'geometryViewDir = tbView( normalize( vViewPosition ), normalize( vNormal ) );');
+        sh.fragmentShader = 'uniform float tbFront; uniform float tbExpo;\n' + sh.fragmentShader
+          .replace('void main() {', `vec3 tbView( vec3 vc, vec3 n ) {
+  float w = tbFront > 0.5 ? 1.0 : 1.0 - smoothstep( -0.2, 0.0, dot( n, vc ) );
+  return normalize( mix( vc, n, w ) );
+}
+vec3 tbACES( vec3 color ) {
+  const mat3 I = mat3( vec3( 0.59719, 0.07600, 0.02840 ), vec3( 0.35458, 0.90834, 0.13383 ), vec3( 0.04823, 0.01566, 0.83777 ) );
+  const mat3 O = mat3( vec3( 1.60475, -0.10208, -0.00327 ), vec3( -0.53108, 1.10813, -0.07276 ), vec3( -0.07367, -0.00605, 1.07602 ) );
+  color *= tbExpo / 0.6; color = I * color;
+  vec3 a = color * ( color + 0.0245786 ) - 0.000090537, b = color * ( 0.983729 * color + 0.4329510 ) + 0.238081;
+  return clamp( O * ( a / b ), 0.0, 1.0 );
+}
+void main() {`)
+          .replace('#include <lights_fragment_begin>', begin)
+          .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;'))
+          .replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb = tbACES( gl_FragColor.rgb ); gl_FragColor.a = 1.0;');
+      };
+    } else {
+      const keep = { k: mat.customProgramCacheKey, b: mat.onBeforeCompile, t: mat._tb };
+      mat.copy(src);
+      mat.customProgramCacheKey = keep.k; mat.onBeforeCompile = keep.b; mat._tb = keep.t;
+      mat.needsUpdate = true;
+    }
+    src.userData = ud;
+    mat.side = THREE.DoubleSide;
+    mat.envMapIntensity = src.envMapIntensity; mat.envMapRotation?.copy?.(src.envMapRotation);
+    mat._tb.front.value = front; mat._tb.expo.value = expo;
+    // as outras peças continuam projetando sombra, mas não desenham nada
+    const ghost = this._ghost || (this._ghost = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }));
+    const saved = this.meshes.map(m => m.material), savedFC = this.meshes.map(m => m.frustumCulled);
+    const hide = [this.grid, this.gizmos, this.tcHelper, this.brushRing].filter(Boolean), vis = hide.map(o => o.visible);
+    const bg = this.scene.background, prevTarget = R.getRenderTarget(), prevTM = R.toneMapping, prevSh = R.shadowMap.enabled, prevAuto = R.autoClear;
+    const prevClear = R.getClearColor(new THREE.Color()), prevAlpha = R.getClearAlpha();
+    let showSaved = null;
+    try {
+      this.meshes.forEach((m, i) => { m.material = i === k ? mat : ghost; m.frustumCulled = false; });
+      hide.forEach(o => o.visible = false);
+      this.scene.background = null;
+      this.hemi.visible = this.sun.visible = this.fill.visible = true;
+      this.pLights.forEach(l => { const u = l.use || {}; l.p.visible = !!u.p; l.s.visible = !!u.s; l.r.visible = !!u.r; });
+      R.shadowMap.enabled = true; R.shadowMap.needsUpdate = true;
+      R.toneMapping = THREE.NoToneMapping; R.autoClear = true;
+      R.setRenderTarget(target); R.setClearColor(0x000000, 0); R.clear(true, true, true);
+      this.camera.updateMatrixWorld();
+      showSaved = this.adjU.tbShow.value; this.adjU.tbShow.value = 0;
+      R.render(this.scene, this.camera);
+    } finally {
+      if (showSaved !== null) this.adjU.tbShow.value = showSaved;
+      this.meshes.forEach((m, i) => { m.material = saved[i]; m.frustumCulled = savedFC[i]; });
+      hide.forEach((o, i) => o.visible = vis[i]);
+      this.scene.background = bg; R.toneMapping = prevTM; R.shadowMap.enabled = prevSh; R.autoClear = prevAuto;
+      R.setRenderTarget(prevTarget); R.setClearColor(prevClear, prevAlpha);
+    }
+    return true;
+  }
+
   _renderScene(pbr, viewport) {
     const R = this.R;
     this.meshes.forEach((m, i) => { m.material = pbr ? this.pbrMats[i] : this.bakedMats[i]; });
-    this.hemi.visible = this.sun.visible = pbr;
-    this.pLights.forEach(l => { l.p.visible = l.s.visible = l.r.visible = pbr; });
+    this.hemi.visible = this.sun.visible = this.fill.visible = pbr;
+    this.pLights.forEach(l => { const u = l.use || {}; l.p.visible = pbr && !!u.p; l.s.visible = pbr && !!u.s; l.r.visible = pbr && !!u.r; });
     R.shadowMap.enabled = pbr;
     R.toneMapping = pbr ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
     if (viewport) { R.setScissorTest(true); R.setScissor(...viewport); }

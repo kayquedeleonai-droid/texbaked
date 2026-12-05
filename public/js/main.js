@@ -20,7 +20,9 @@ const STORE = 'texbaked:settings:v2';
 const DEFAULTS = {
   sky: { enabled: true, mode: 'gradient', intensity: 1.05, skyColor: '#d3dde8', groundColor: '#6e665a',
     hdri: 'venice_sunset', hdriRotation: 0, hdriIntensity: 1, hdriBackground: true, aoDistance: 0 },
-  sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6 },
+  sun: { enabled: true, color: '#fff3e0', intensity: 1.6, azimuth: 30, elevation: 62, softness: 6, castShadow: true },
+  fill: { enabled: false, color: '#c9d6e6', intensity: 0.5 },
+  ao: { enabled: true, strength: 1, direct: 0, pbr: true },
   gi: { enabled: true, intensity: 1 },
   lights: [],
   material: { normalStrength: 1, normalDirectX: false, aoTex: 1, aoTexDirect: 0.6, specular: 1, emissive: 1, defaultRough: 0.6 },
@@ -28,7 +30,8 @@ const DEFAULTS = {
   paint: { strength: 1 },
   high: { enabled: false, cage: 0.02, strength: 1, light: true, color: true },
   style: { mode: 'real', strength: 1, bands: 3, brush: 0.5, outline: 0.5, levels: 24, dither: true, posterize: false, shadowColor: '#5a5f8c', lightColor: '#fff1d6' },
-  output: { res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
+  maps: { base: { brightness: 1, contrast: 1, saturation: 1, hue: 0, tint: '#ffffff' }, metal: { scale: 1, offset: 0 }, rough: { scale: 1, offset: 0, invert: false }, height: { strength: 0.5 } },
+  output: { engine: 'gi', pbrView: 'camera', res: 1024, quality: 'good', padding: 8, exposure: 1, tonemap: 'soft', mode: 'final', format: 'png', jpgQuality: 92, saturation: 1, contrast: 1, denoise: true },
 };
 
 const HDRIS = [
@@ -166,6 +169,7 @@ mount($('#ctlSun'), [
   slider('sun.azimuth', 'Direção', -180, 180, 1, deg, { tip: 'Gira o sol em volta do modelo' }),
   slider('sun.elevation', 'Altura', 2, 90, 1, deg, { tip: '90° = sol a pino' }),
   slider('sun.softness', 'Sombra macia', 0, 25, 0.5, deg, { tip: 'Tamanho do sol no céu: 0 = sombra dura' }),
+  toggle('sun.castShadow', 'Projeta sombra', { tip: 'Desligado: o sol ilumina sem fazer sombra' }),
 ]);
 mount($('#ctlSkyMode'), [
   seg('sky.mode', 'Ambiente', [['gradient', 'Degradê'], ['hdri', 'HDRI', 'Foto 360° de um lugar real']], { after: syncSkyMode }),
@@ -181,6 +185,10 @@ mount($('#ctlHdriSl'), [
   toggle('sky.hdriBackground', 'Mostrar no fundo', { kind: 'view', after: applyHdriView }),
 ]);
 mount($('#ctlAO'), [
+  toggle('ao.enabled', 'Ambient occlusion', { ...C, tip: 'Oclusão calculada por ray tracing (frestas e cantos recebem menos luz do céu)' }),
+  slider('ao.strength', 'Força do AO', 0, 3, 0.05, f2, { ...C, def: 1, tip: '1 = físico; acima escurece mais as frestas, abaixo clareia' }),
+  slider('ao.direct', 'AO na luz direta', 0, 1, 0.05, pc, { ...C, def: 0, tip: 'Deixa o AO escurecer também o sol e as luzes (fora do físico, mas destaca volume)' }),
+  toggle('ao.pbr', 'AO na prévia PBR', { tip: 'Leva o AO calculado para a aba PBR e para o bake "igual à prévia PBR" (precisa do ray tracing rodar)' }),
   slider('sky.aoDistance', 'Alcance do AO', 0, 2, 0.01, v => v === 0 ? 'todo' : f2(v), { def: 0, tip: 'Distância máxima da oclusão (em raios do modelo). 0 = sem limite.' }),
 ]);
 mount($('#ctlHigh'), [
@@ -189,17 +197,58 @@ mount($('#ctlHigh'), [
   toggle('high.color', 'Transferir cor do high', { ...C, tip: 'Usa a textura de cor do high poly (GLB com textura ou a importada aqui) como cor base do low, projetada pela gaiola na UV nova.' }),
   toggle('high.light', 'Sombra e AO do high', { tip: 'A iluminação é calculada na geometria do high poly: parafusos e sulcos projetam sombra real' }),
 ]);
+mount($('#ctlFill'), [
+  color('fill.color', 'Cor'),
+  slider('fill.intensity', 'Intensidade', 0, 3, 0.05, f2, { def: 0.5 }),
+]);
 mount($('#ctlGI'), [
   slider('gi.intensity', 'Intensidade', 0, 2.5, 0.05, f2, { def: 1, tip: 'Intensidade da luz indireta entre as superfícies do modelo' }),
 ]);
 mount($('#ctlMaterial'), [
-  slider('material.normalStrength', 'Força do normal', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Quanto o relevo do normal map aparece' }),
-  slider('material.aoTex', 'AO da textura', 0, 1, 0.05, pc, { ...C, def: 1, tip: 'Quanto o AO do Painter escurece a luz ambiente' }),
-  slider('material.aoTexDirect', 'AO na luz direta', 0, 1, 0.05, pc, { ...C, def: 0.6, tip: 'Quanto o AO do Painter escurece também o sol e as luzes' }),
-  slider('material.specular', 'Brilho (especular)', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Brilho das luzes e do reflexo' }),
+  slider('material.specular', 'Brilho (especular)', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Brilho das luzes e do reflexo (bake por ray tracing)' }),
   slider('material.emissive', 'Emissivo', 0, 4, 0.05, f2, { def: 1 }),
-  slider('material.defaultRough', 'Rugosidade padrão', 0, 1, 0.01, f2, { ...C, def: 0.6, tip: 'Usada quando não há mapa de roughness' }),
 ]);
+// ajustes por mapa: cada mapa no seu grupo
+const sg = v => (v > 0 ? '+' : '') + f2(v);
+mount($('#ctlMapBase'), [
+  slider('maps.base.brightness', 'Brilho', 0, 2, 0.01, pc, { ...C, def: 1 }),
+  slider('maps.base.contrast', 'Contraste', 0, 2, 0.01, pc, { ...C, def: 1 }),
+  slider('maps.base.saturation', 'Saturação', 0, 2, 0.01, pc, { ...C, def: 1 }),
+  slider('maps.base.hue', 'Matiz', -180, 180, 1, deg, { ...C, def: 0 }),
+  color('maps.base.tint', 'Tingir', { ...C, tip: 'Multiplica a cor (branco = sem mudança)' }),
+]);
+mount($('#ctlMapMetal'), [
+  slider('maps.metal.scale', 'Intensidade', 0, 2, 0.01, pc, { ...C, def: 1, tip: 'Multiplica o mapa de metal' }),
+  slider('maps.metal.offset', 'Deslocar', -1, 1, 0.01, sg, { ...C, def: 0, tip: 'Soma ao mapa (+ deixa tudo mais metálico)' }),
+]);
+mount($('#ctlMapRough'), [
+  slider('maps.rough.scale', 'Intensidade', 0, 2, 0.01, pc, { ...C, def: 1, tip: 'Multiplica o mapa de roughness' }),
+  slider('maps.rough.offset', 'Deslocar', -1, 1, 0.01, sg, { ...C, def: 0, tip: 'Soma ao mapa (− mais polido, + mais fosco)' }),
+  toggle('maps.rough.invert', 'Inverter (é glossiness)', { ...C, tip: 'Para mapas de gloss/smoothness, que são o inverso da roughness' }),
+  slider('material.defaultRough', 'Valor sem mapa', 0, 1, 0.01, f2, { ...C, def: 0.6, tip: 'Usado quando não há mapa de roughness' }),
+]);
+mount($('#ctlMapNormal'), [
+  slider('material.normalStrength', 'Força', 0, 3, 0.05, f2, { ...C, def: 1, tip: 'Quanto o relevo do normal map aparece' }),
+  toggle('material.normalDirectX', 'Padrão DirectX (inverte o verde)', { ...C, tip: 'Ligue se o relevo parecer afundado onde devia saltar' }),
+]);
+mount($('#ctlMapHeight'), [
+  slider('maps.height.strength', 'Força do relevo', 0, 3, 0.05, f2, { ...C, def: 0.5, tip: 'Relevo tirado do height map, somado ao normal map' }),
+]);
+mount($('#ctlMapAO'), [
+  slider('material.aoTex', 'Na luz ambiente', 0, 1, 0.05, pc, { ...C, def: 1, tip: 'Quanto o AO escurece a luz ambiente (e a prévia PBR)' }),
+  slider('material.aoTexDirect', 'Na luz direta', 0, 1, 0.05, pc, { ...C, def: 0.6, tip: 'Quanto o AO escurece também o sol e as luzes (bake por ray tracing)' }),
+]);
+view.setMapAdjust(S.maps); view.aoStrength = S.material.aoTex;
+let viewChannel = '';
+mount($('#ctlMapView'), [
+  seg(null, 'Ver só', [['', 'Tudo'], ['base', 'Base'], ['rough', 'Rough'], ['metal', 'Metal'], ['normal', 'Normal'], ['ao', 'AO'], ['height', 'Height']],
+    { get: () => viewChannel, set: v => { viewChannel = v; view.setChannel(v); if (v && view.mode !== 'pbr') setMode('pbr'); }, kind: 'view', tip: 'Mostra um mapa sozinho na aba PBR (já com os ajustes), em cinza: para conferir se ele está sendo lido' }),
+]);
+// mostra quais mapas vieram
+function syncMapStatus() {
+  const t = texturesForBaker(), has = k => t.some(x => x[k] || (x.orm && ['rough', 'metal', 'ao'].includes(k)));
+  document.querySelectorAll('.mapst').forEach(el => { const on = has(el.dataset.map); el.textContent = on ? '● mapa fornecido' : 'sem mapa'; el.classList.toggle('on', on); });
+}
 mount($('#ctlMetal'), [
   seg('metal.env', 'Reflexo', [['studio', 'Estúdio', 'Caixas de luz e horizonte: metal polido de vitrine'], ['sky', 'Ambiente', 'Reflete o céu/HDRI da cena']], C),
   slider('metal.reflection', 'Força do reflexo', 0, 2.5, 0.05, f2, { ...C, def: 1 }),
@@ -228,6 +277,8 @@ mount($('#ctlStyle'), [
   toggle('style.dither', 'Pontilhado', { ...C, tip: 'Retrô: pontilhado ordenado (Bayer) entre as cores' }),
 ]);
 mount($('#ctlOutput'), [
+  seg('output.engine', 'Motor', [['gi', 'Ray tracing', 'Luz global com rebatidas, AO e estilos: o visual do TexBaked'], ['pbr', 'Igual à prévia PBR', 'A textura sai idêntica ao que a aba PBR mostra (mesmas luzes, sombras, ambiente e tone mapping)']], { kind: 'light' }),
+  seg('output.pbrView', 'Brilho e reflexo', [['camera', 'Câmera atual', 'Idêntico ao PBR visto desta câmera; o que não aparece nela é visto de frente'], ['front', 'De frente', 'Cada superfície como vista de frente: bom de qualquer ângulo, menos fiel ao ângulo atual']], { kind: 'light' }),
   seg('output.res', 'Resolução', [[256, '256'], [512, '512'], [1024, '1K'], [2048, '2K'], [4096, '4K']], { kind: 'final' }),
   seg('output.quality', 'Qualidade', [['draft', 'Rápida', '64 amostras por pixel'], ['good', 'Boa', '256 amostras, mapa de luz 1K'], ['max', 'Máxima', '512 amostras, mapa de luz 2K: mais lento']], { kind: 'final' }),
   seg('output.mode', 'Gerar', [['final', 'Textura final'], ['light', 'Só luz', 'Mapa de luz para multiplicar'], ['ao', 'Só AO'], ['normal', 'Normal do high', 'Normal map tirado do high poly (OpenGL), para usar no Painter']], C),
@@ -375,6 +426,7 @@ function renderLights() {
     if (l.type !== 'point') rows.push(
       slider(null, 'Girar', -180, 180, 1, deg, o(() => l.yaw, v => l.yaw = v)),
       slider(null, 'Inclinar', -90, 90, 1, deg, o(() => l.pitch, v => l.pitch = v)));
+    rows.push(toggle(null, 'Projeta sombra', { ...o(() => l.castShadow !== false, v => l.castShadow = v), tip: 'Desligado: ilumina sem fazer sombra (na prévia PBR, até 4 luzes com sombra)' }));
     const posRows = ['X', 'Y', 'Z'].map((n, a) => slider(null, n, -3, 3, 0.01, f2, o(() => l.pos[a], v => l.pos[a] = v)));
     [...rows, ...posRows].forEach(r => d.appendChild(r));
     d.rows = [...rows, ...posRows]; d.posRows = posRows;
@@ -415,6 +467,7 @@ function changed(kind = 'light') {
   saveSettings();
   pushUndo(); markDirty();
   view.normalDX = S.material.normalDirectX; view.normalStrength = S.material.normalStrength; view.defaultRough = S.material.defaultRough;
+  view.aoStrength = S.material.aoTex; view.setMapAdjust(S.maps);
   view.updateLights(S);
   if (kind === 'view') return;
   if (view.mode === 'pbr' || view.mode === 'compare') view.refreshMaterials();
@@ -430,11 +483,37 @@ function changed(kind = 'light') {
   else if (state.model) showRefine(`Pausado: aperte BAKE ou ligue "Ao vivo"`, 0);
 }
 $('#chkLive').addEventListener('change', () => { if ($('#chkLive').checked) changed(); });
+// motor "igual à prévia PBR" com brilho da câmera atual: ao soltar a câmera, a prévia ao vivo refaz (é instantânea)
+view.controls.addEventListener('end', () => { if (S.output.engine === 'pbr' && S.output.pbrView !== 'front' && $('#chkLive').checked && state.model && !state.baked) pbrBake(false); });
 
 // ---------------- bake progressivo ----------------
 const prog = { active: false, final: false, quality: 'preview', target: 0, outRes: 0, lastCompose: 0, lastNow: 0, t0: 0, bakedQuality: null, previewRes: 1024 };
+// bake "igual à prévia PBR": desenha a aba PBR direto na UV (instantâneo, sem amostras)
+function pbrBake(final, fromLoop = false) {
+  if (!state.model) return toast('Carregue um modelo primeiro.');
+  if (!fromLoop) prog.active = false;
+  view.setCalcAO(baker.aoOut, S.ao);
+  const res = final ? S.output.res : Math.min(S.output.res, 1024), t0 = performance.now();
+  baker.S = S;
+  if (baker.outputs.length !== state.model.sets.length) baker.outputs = state.model.sets.map(() => null);
+  view.updateLights(S); view.refreshMaterials();
+  state.model.sets.forEach((s, k) => baker.outputFrom(k, res, rt => view.renderPBRToUV(k, rt, { viewMode: S.output.pbrView })));
+  view.setOutputs(baker.outputs);
+  const ms = Math.round(performance.now() - t0);
+  if (final) {
+    state.baked = true; state.finalRes = res; prog.bakedQuality = 'pbr';
+    $('#stBake').innerHTML = `Bake: <b>${res}×${res}</b> · igual à prévia PBR (${S.output.pbrView === 'front' ? 'de frente' : 'câmera atual'}) · ${ms} ms`;
+    updateDownloads(); addVersion();
+    toast(`Bake pronto: ${res}×${res}, idêntico à aba PBR${S.output.pbrView === 'front' ? ' (brilho visto de frente)' : ' (brilho desta câmera)'}`, 'ok');
+  } else { state.baked = false; updateDownloads(); }
+  $('#progress').hidden = true; $('#btnBake').disabled = false;
+  showRefine(final ? '' : 'Prévia igual à aba PBR ✓', 1);
+}
 function startBake(final) {
   if (!state.model) return toast('Carregue um modelo primeiro.');
+  // motor PBR sem AO calculado: instantâneo. Com AO calculado: roda o ray tracing (o AO sai dele) e desenha a
+  // prévia PBR na textura a cada composição
+  if (S.output.engine === 'pbr' && !(S.ao.enabled && S.ao.pbr)) { view.setCalcAO([], S.ao); return pbrBake(final); }
   if (hdrLoading) { setTimeout(() => startBake(final), 200); return; }
   const q = final ? S.output.quality : 'preview';
   const Q = QUALITY[q];
@@ -472,11 +551,12 @@ function showRefine(txt, p) {
   $('#refineBar').style.width = Math.min(100, (p || 0) * 100) + '%';
 }
 function recompose() {
+  if (S.output.engine === 'pbr') { if (state.model && !prog.active) pbrBake(state.baked); return; }
   if (prog.active || !baker.n) return;
   const res = state.baked ? state.finalRes : prog.previewRes;
   baker.S = S;
   baker.compose(res, { final: state.baked, quality: prog.bakedQuality || 'preview' });
-  view.setOutputs(baker.outputs);
+  view.setOutputs(baker.outputs); view.setCalcAO(baker.aoOut, S.ao);
   if (state.baked) updateDownloads();
 }
 function bakeLoop(now) {
@@ -490,7 +570,9 @@ function bakeLoop(now) {
   const interval = prog.final ? 900 : (n < 6 ? 100 : 300);
   if (done || now - prog.lastCompose > interval) {
     baker.compose(done && prog.final ? prog.outRes : prog.previewRes, { final: done && prog.final, quality: prog.quality });
-    view.setOutputs(baker.outputs);
+    view.setCalcAO(baker.aoOut, S.ao);
+    if (S.output.engine === 'pbr') pbrBake(done && prog.final, true);
+    else view.setOutputs(baker.outputs);
     prog.lastCompose = now;
   }
   const p = n / prog.target;
@@ -499,6 +581,7 @@ function bakeLoop(now) {
   if (prog.final) { $('#progressBar').style.width = (Math.min(1, p) * 100).toFixed(1) + '%'; $('#progressTxt').textContent = `Ray tracing · ${n}/${prog.target} amostras`; }
   if (done) {
     prog.active = false;
+    if (S.output.engine === 'pbr') { $('#progress').hidden = true; $('#btnBake').disabled = false; if (prog.final) state.baked = true; return; }
     if (prog.final) finishFinal();
     else { $('#stBake').innerHTML = `Prévia: <b>${n}</b> amostras em ${((now - prog.t0) / 1000).toFixed(1)} s`; updateDownloads(); }
   }
@@ -593,7 +676,7 @@ function texturesForBaker() {
     const g = state.groups.get(state.assign[i]) || {};
     const o = state.overrides[i] || {};
     const t = {};
-    for (const k of ['base', 'normal', 'rough', 'metal', 'ao', 'emissive', 'orm']) {
+    for (const k of ['base', 'normal', 'rough', 'metal', 'ao', 'emissive', 'orm', 'height']) {
       const src = o[k] !== undefined ? o[k] : g[k];
       if (src) t[k] = src.tex;
     }
@@ -764,7 +847,7 @@ async function addTextures(files) {
   let unknown = [];
   for (const f of files) {
     const c = classifyTexture(f.name);
-    if (!c.channel || c.channel === 'height' || c.channel === 'opacity') {
+    if (!c.channel || c.channel === 'opacity') {
       if (!c.channel) unknown.push(f.name);
       continue;
     }
@@ -772,6 +855,15 @@ async function addTextures(files) {
       const entry = await loadTexture(f, c.channel);
       entry.directx = c.directx;
       if (c.channel === 'normal' && entry.tex.image instanceof HTMLImageElement) { try { entry.conv = normalMapConvention(entry.tex.image); } catch (e) { console.warn(e); } }
+      // convenção do normal decidida de novo a cada importação (a opção salva não pode "grudar" de um projeto antigo):
+      // nome do arquivo > detector (quando tem certeza) > OpenGL (padrão do Painter, Blender e glTF)
+      if (c.channel === 'normal') {
+        const det = entry.conv?.convention;
+        const dx = c.directx ? true : c.opengl ? false : det === 'directx';
+        const why = c.directx || c.opengl ? 'pelo nome do arquivo' : det ? 'detectado no mapa' : 'padrão';
+        if (S.material.normalDirectX !== dx) { S.material.normalDirectX = dx; syncAll(); }
+        toast(`Normal map lido como ${dx ? 'DirectX' : 'OpenGL'} (${why}).`, 'ok');
+      }
       const key = c.prefix || '(sem nome)';
       if (!state.groups.has(key)) state.groups.set(key, {});
       const g = state.groups.get(key);
@@ -826,7 +918,7 @@ function autoAssign() {
 }
 function pushTextures() {
   const t = texturesForBaker();
-  view.setTextures(t);
+  view.setTextures(t); syncMapStatus();
   changed();
 }
 
@@ -871,7 +963,14 @@ function renderSets() {
 }
 async function setSlot(i, key, file) {
   const e = await loadTexture(file, key);
-  e.directx = classifyTexture(file.name).directx;
+  const cf = classifyTexture(file.name);
+  e.directx = cf.directx;
+  if (key === 'normal') {
+    try { if (e.tex.image instanceof HTMLImageElement) e.conv = normalMapConvention(e.tex.image); } catch (err) { console.warn(err); }
+    const dx = cf.directx ? true : cf.opengl ? false : e.conv?.convention === 'directx';
+    if (S.material.normalDirectX !== dx) { S.material.normalDirectX = dx; syncAll(); }
+    toast(`Normal map lido como ${dx ? 'DirectX' : 'OpenGL'} (${cf.directx || cf.opengl ? 'pelo nome do arquivo' : e.conv?.convention ? 'detectado no mapa' : 'padrão'}).`, 'ok');
+  }
   if (!state.model) return;
   state.overrides[i] = state.overrides[i] || {};
   state.overrides[i][key] = e;
@@ -1162,7 +1261,7 @@ async function openProjectBytes(bytes, { id } = {}) {
     }
     const hf = json.high ? file(json.high) : null;
     if (hf) { const hm = await loadModelFile(hf, { upAxis: state.upAxis, allowNoUV: true }); state.highFile = hf; baker.setHigh(hm); $('#highInfo').hidden = false; $('#highInfo').innerHTML = `<b>${esc(hf.name)}</b><br>${hm.tris.toLocaleString('pt-BR')} triângulos`; }
-    renderSets(); view.setTextures(texturesForBaker());
+    renderSets(); view.setTextures(texturesForBaker()); syncMapStatus();
     proj.loading = false;
     changed();
     const el = $('#projSaved'); el.textContent = 'aberto'; el.className = 'saved';
@@ -1797,7 +1896,7 @@ function rtName() { const n = (rt.refFile?.name || 'modelo').replace(/\.[^.]+$/,
 $('#rtPanel').addEventListener('click', e => { const b = e.target.closest('[data-rt]'); if (b && RT_ACTIONS[b.dataset.rt]) RT_ACTIONS[b.dataset.rt](); });
 
 // para testes automatizados
-window.texbaked = { rt, rtState, setRtMode, mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
+window.texbaked = { pbrBake, rt, rtState, setRtMode, mp, openMap, placeModel, playerView, openHigh, uv, setWorkspace, uvState, proj, buildProjectBytes, openProjectBytes, undoStep, addVersion, link, linkConnect, linkSaveAll, state, prog, get settings() { return S; }, set settings(v) { S = v; syncAll(); changed(); },
   baker, view, startBake, stopBake, runBake, loadDemo, setMode, setPaint, handleFiles, buildModel, QUALITY, ensureHdri, applyScene,
   idle: async () => { await new Promise(r => setTimeout(r, 300)); while (prog.active) await new Promise(r => setTimeout(r, 100)); } };
 renderLights();
